@@ -2,63 +2,103 @@ import streamlit as st
 import yfinance as yf
 import feedparser
 import pandas as pd
-from datetime import datetime
-import pytz
+import datetime
 
-st.set_page_config(page_title="Haroon's NQ Macro Dashboard", layout="wide")
+# Auto-refresh the whole page every 15 minutes (900 seconds)
+st.markdown('<meta http-equiv="refresh" content="900">', unsafe_allow_html=True)
+
+st.set_page_config(page_title="Haroon's NQ Dashboard", layout="wide")
 st.title("📊 Haroon's NQ Macro & Tech Dashboard")
-st.caption("Live cloud dashboard. Auto-refreshes every 5 minutes.")
+st.caption("Live from Yahoo Finance • auto-refreshes every 15 min")
 
-# LIVE MACRO NUMBERS
-st.subheader("🌍 Live Macro Indicators")
-col1, col2, col3 = st.columns(3)
+# Manual refresh button (top)
+if st.button("🔄 Refresh data now"):
+    st.cache_data.clear()
+    st.rerun()
 
-dxy = yf.Ticker("DX-Y.NYB").history(period="1d")
-vix = yf.Ticker("^VIX").history(period="1d")
-tnx = yf.Ticker("^TNX").history(period="1d")
+# ---- FETCH MACRO DATA ----
+dxy_h = yf.Ticker("DX-Y.NYB").history(period="1mo", interval="1d")
+vix_h = yf.Ticker("^VIX").history(period="1mo", interval="1d")
+tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
 
-def get_price(df):
+def last(df):
     return round(df['Close'].iloc[-1], 2) if not df.empty else "N/A"
 
-with col1:
-    st.metric("DXY (US Dollar)", f"${get_price(dxy)}")
-with col2:
-    st.metric("VIX (Volatility)", f"{get_price(vix)}")
-with col3:
-    st.metric("10-Year Yield", f"{get_price(tnx)}%")
+# ---- LIVE NUMBERS & CHARTS ----
+st.subheader("🌍 Live Macro & 1-Month Trend")
+c1, c2, c3 = st.columns(3)
+
+with c1:
+    st.metric("DXY (US Dollar)", f"${last(dxy_h)}")
+    st.line_chart(dxy_h['Close'] if not dxy_h.empty else None)
+with c2:
+    st.metric("VIX (Volatility)", f"{last(vix_h)}")
+    st.line_chart(vix_h['Close'] if not vix_h.empty else None)
+with c3:
+    st.metric("10-Year Yield", f"{last(tnx_h)}%")
+    st.line_chart(tnx_h['Close'] if not tnx_h.empty else None)
 
 st.markdown("---")
 
-# FILTERED NEWS
-st.subheader("📰 NQ / Tech / Macro News Filter")
-st.caption("Scanning: Tariffs, Semis, Mag 7, Tech War, Bonds, Fed")
+# ---- FRESH LIVE NEWS SECTION ----
+st.subheader("📰 Live NQ / Tech / Macro News")
+st.caption("Pulled live from Yahoo Finance & MarketWatch")
 
-keywords = ['tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft', 
-            'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond', 
-            'fed', 'nasdaq', 'nq', 'interest rate']
+# 1. Pull live news directly from Yahoo Finance for key tickers
+tickers_to_scan = ['^NDX', 'QQQ', 'SOXX', 'NVDA', 'TSM', 'AMD'] 
+yahoo_news = []
+for t in tickers_to_scan:
+    try:
+        news_list = yf.Ticker(t).news
+        for item in news_list[:3]: # Top 3 per ticker
+            pub_time = datetime.datetime.fromtimestamp(item.get('providerPublishTime', 0)).strftime('%m-%d %H:%M')
+            yahoo_news.append({
+                "Headline": item.get('title', ''),
+                "Link": item.get('link', ''),
+                "Time": pub_time,
+                "Source": item.get('publisher', 'Yahoo')
+            })
+    except:
+        pass
+
+# 2. Pull from faster RSS feeds for broader macro
+keywords = ['tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft',
+            'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond',
+            'fed', 'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs', 'market', 'rally', 'sell-off']
 
 rss_urls = [
-    "https://www.reuters.com/technology/rss/",
-    "https://feeds.marketwatch.com/marketwatch/topstories/",
-    "https://www.cnbc.com/id/19794221/device/rss/rss.html"
+    "https://feeds.marketwatch.com/marketwatch/marketpulse/",
+    "https://finance.yahoo.com/news/rssindex",
+    "https://www.investing.com/rss/news_301.rss"
 ]
 
-news_items = []
+rss_news = []
 for url in rss_urls:
     feed = feedparser.parse(url)
-    for entry in feed.entries[:15]:
+    for entry in feed.entries[:20]: # Scan top 20 headlines
         if any(k in entry.title.lower() for k in keywords):
-            news_items.append({"Headline": entry.title, "Link": entry.link, "Time": entry.get('published', '')})
+            rss_news.append({"Headline": entry.title, "Link": entry.link, "Time": entry.get('published', ''), "Source": "RSS"})
 
-if news_items:
-    df = pd.DataFrame(news_items).drop_duplicates(subset=["Headline"])
-    for _, row in df.iterrows():
-        st.markdown(f"🔹 **{row['Headline']}**")
-        st.markdown(f"   ↗ [Read]({row['Link']}) | *{row['Time']}*")
+# Combine and remove duplicates
+all_news = yahoo_news + rss_news
+seen = set()
+unique_news = []
+for item in all_news:
+    if item['Headline'] not in seen:
+        seen.add(item['Headline'])
+        unique_news.append(item)
+
+if unique_news:
+    for item in unique_news[:15]: # Show top 15 freshest headlines
+        st.markdown(f"🔹 **{item['Headline']}**")
+        st.markdown(f"   ↗ [Read]({item['Link']}) | *{item['Time']}*")
         st.markdown("---")
 else:
-    st.info("No major NQ/Semi/Macro news right now.")
+    st.info("No major news right now.")
 
+st.markdown("---")
+
+# ---- CHECKLIST ----
 st.markdown("### 📌 Haroon's Pre-Trade Checklist (10:00 AM EST)")
 st.markdown("- [ ] Checked Daily Chart for S/R?")
 st.markdown("- [ ] Max 2 trades | DLL: $500 | DTP: $750")
