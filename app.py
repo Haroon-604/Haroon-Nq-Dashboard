@@ -2,21 +2,25 @@ import streamlit as st
 import yfinance as yf
 import feedparser
 import pandas as pd
-import datetime
+import urllib.request
+import time
+from datetime import datetime, timezone, timedelta
 
-# Auto-refresh the whole page every 15 minutes (900 seconds)
+# Auto-refresh page every 15 min
 st.markdown('<meta http-equiv="refresh" content="900">', unsafe_allow_html=True)
 
 st.set_page_config(page_title="Haroon's NQ Dashboard", layout="wide")
 st.title("📊 Haroon's NQ Macro & Tech Dashboard")
-st.caption("Live from Yahoo Finance • auto-refreshes every 15 min")
 
-# Manual refresh button (top)
+# Visible freshness clock (EST)
+now_est = datetime.now(timezone.utc) - timedelta(hours=5)
+st.caption(f"⏱️ Last updated: {now_est.strftime('%b %d, %I:%M %p')} EST  •  auto-refresh 15 min")
+
 if st.button("🔄 Refresh data now"):
     st.cache_data.clear()
     st.rerun()
 
-# ---- FETCH MACRO DATA ----
+# ============ MACRO NUMBERS + CHARTS ============
 dxy_h = yf.Ticker("DX-Y.NYB").history(period="1mo", interval="1d")
 vix_h = yf.Ticker("^VIX").history(period="1mo", interval="1d")
 tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
@@ -24,10 +28,8 @@ tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
 def last(df):
     return round(df['Close'].iloc[-1], 2) if not df.empty else "N/A"
 
-# ---- LIVE NUMBERS & CHARTS ----
 st.subheader("🌍 Live Macro & 1-Month Trend")
 c1, c2, c3 = st.columns(3)
-
 with c1:
     st.metric("DXY (US Dollar)", f"${last(dxy_h)}")
     st.line_chart(dxy_h['Close'] if not dxy_h.empty else None)
@@ -40,65 +42,76 @@ with c3:
 
 st.markdown("---")
 
-# ---- FRESH LIVE NEWS SECTION ----
+# ============ FRESH NEWS (cache-busted + date-filtered) ============
 st.subheader("📰 Live NQ / Tech / Macro News")
-st.caption("Pulled live from Yahoo Finance & MarketWatch")
+st.caption("Only headlines from the last 36 hours • Yahoo Finance live feeds")
 
-# 1. Pull live news directly from Yahoo Finance for key tickers
-tickers_to_scan = ['^NDX', 'QQQ', 'SOXX', 'NVDA', 'TSM', 'AMD'] 
-yahoo_news = []
-for t in tickers_to_scan:
-    try:
-        news_list = yf.Ticker(t).news
-        for item in news_list[:3]: # Top 3 per ticker
-            pub_time = datetime.datetime.fromtimestamp(item.get('providerPublishTime', 0)).strftime('%m-%d %H:%M')
-            yahoo_news.append({
-                "Headline": item.get('title', ''),
-                "Link": item.get('link', ''),
-                "Time": pub_time,
-                "Source": item.get('publisher', 'Yahoo')
-            })
-    except:
-        pass
-
-# 2. Pull from faster RSS feeds for broader macro
 keywords = ['tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft',
             'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond',
-            'fed', 'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs', 'market', 'rally', 'sell-off']
+            'fed', 'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs',
+            'market', 'rally', 'sell-off', 'stock', 's&p', 'dow', 'export', 'ban']
 
-rss_urls = [
+# Yahoo per-ticker RSS = genuinely fresh. Plus 2 fast general feeds.
+feed_urls = [
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^NDX&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=QQQ&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=SOXX&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=NVDA&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=AMD&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=TSM&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^VIX&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=DX-Y.NYB&region=US&lang=en-US",
+    "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^TNX&region=US&lang=en-US",
     "https://feeds.marketwatch.com/marketwatch/marketpulse/",
-    "https://finance.yahoo.com/news/rssindex",
-    "https://www.investing.com/rss/news_301.rss"
+    "https://www.cnbc.com/id/100003114/device/rss/rss.html",
 ]
 
-rss_news = []
-for url in rss_urls:
-    feed = feedparser.parse(url)
-    for entry in feed.entries[:20]: # Scan top 20 headlines
-        if any(k in entry.title.lower() for k in keywords):
-            rss_news.append({"Headline": entry.title, "Link": entry.link, "Time": entry.get('published', ''), "Source": "RSS"})
+headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+now_utc = datetime.now(timezone.utc)
+items = []
 
-# Combine and remove duplicates
-all_news = yahoo_news + rss_news
+for url in feed_urls:
+    try:
+        busted = url + ("&" if "?" in url else "?") + f"cb={int(time.time())}"
+        req = urllib.request.Request(busted, headers=headers)
+        raw = urllib.request.urlopen(req, timeout=10).read()
+        feed = feedparser.parse(raw)
+        for entry in feed.entries[:15]:
+            title = entry.get('title', '')
+            if not any(k in title.lower() for k in keywords):
+                continue
+            pub = entry.get('published_parsed')
+            if pub:
+                dt = datetime(*pub[:6], tzinfo=timezone.utc)
+                age_h = (now_utc - dt).total_seconds() / 3600
+                if age_h > 36:
+                    continue  # drop stale
+                disp = (dt - timedelta(hours=5)).strftime('%b %d, %I:%M %p')
+            else:
+                disp = entry.get('published', 'recent')
+            items.append({"Headline": title, "Link": entry.get('link', '#'),
+                          "Time": disp, "_dt": (datetime(*pub[:6], tzinfo=timezone.utc) if pub else now_utc)})
+    except Exception:
+        pass
+
+# dedupe + sort newest first
 seen = set()
-unique_news = []
-for item in all_news:
-    if item['Headline'] not in seen:
-        seen.add(item['Headline'])
-        unique_news.append(item)
+fresh = []
+for it in sorted(items, key=lambda x: x["_dt"], reverse=True):
+    if it["Headline"] not in seen:
+        seen.add(it["Headline"])
+        fresh.append(it)
 
-if unique_news:
-    for item in unique_news[:15]: # Show top 15 freshest headlines
-        st.markdown(f"🔹 **{item['Headline']}**")
-        st.markdown(f"   ↗ [Read]({item['Link']}) | *{item['Time']}*")
+if fresh:
+    st.success(f"✅ {len(fresh)} fresh headlines found")
+    for it in fresh[:20]:
+        st.markdown(f"🔹 **{it['Headline']}**")
+        st.markdown(f"   ↗ [Read]({it['Link']}) | *{it['Time']} EST*")
         st.markdown("---")
 else:
-    st.info("No major news right now.")
+    st.warning("No fresh headlines in last 36h — market may be quiet. Hit 🔄 Refresh.")
 
 st.markdown("---")
-
-# ---- CHECKLIST ----
 st.markdown("### 📌 Haroon's Pre-Trade Checklist (10:00 AM EST)")
 st.markdown("- [ ] Checked Daily Chart for S/R?")
 st.markdown("- [ ] Max 2 trades | DLL: $500 | DTP: $750")
