@@ -102,4 +102,18 @@ with tab2:
     if fresh:
         st.success(f"✅ {len(fresh)} fresh headlines")
         cols = st.columns(2)          # <-- change to 3 for even tighter on a wide screen
-        for i, it in enumerate(fresh[:4
+           for i, it in enumerate(fresh[:40]):
+             
+            with cols[i % 2]:
+                st.markdown(
+                    f'<div class="compact-news"><a href="{it["Link"]}" target="_blank">🔹 {it["Headline"]}</a>'
+                    f' <span class="ts">· {it["Time"]} EST</span></div>',
+                    unsafe_allow_html=True)
+    else:
+        st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
+
+# ---- CHECKLIST (compact) ----
+st.markdown("---")
+st.markdown(
+    "📌 **10:00 AM EST check:** Daily S/R ✓ · Max 2 trades · DLL $500 / DTP $750 · SL>25pts → 1 MNQ",
+    unsafe_allow_html=True)
