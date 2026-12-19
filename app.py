@@ -33,8 +33,8 @@ if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()
 
-# ============ TIMEFRAME SELECTOR ============
-timeframe = st.selectbox("📅 Select Chart Timeframe", ["1 Hour", "Daily", "Weekly"], index=1)
+# ============ TIMEFRAME SELECTOR (affects CHARTS only) ============
+timeframe = st.selectbox("📅 Chart Timeframe", ["1 Hour", "Daily", "Weekly"], index=1)
 tf_map = {
     "1 Hour": {"interval": "1h", "period": "1mo"},
     "Daily": {"interval": "1d", "period": "6mo"},
@@ -42,10 +42,16 @@ tf_map = {
 }
 params = tf_map[timeframe]
 
-# ============ FETCH MACRO ============
+# ---- CHART DATA (follows the dropdown) ----
 dxy_h = yf.Ticker("DX-Y.NYB").history(period=params["period"], interval=params["interval"])
 vxn_h = yf.Ticker("^VXN").history(period=params["period"], interval=params["interval"])
 tnx_h = yf.Ticker("^TNX").history(period=params["period"], interval=params["interval"])
+
+# ---- DAILY DATA (always daily for Alerts + Monitor) ----
+dxy_d = yf.Ticker("DX-Y.NYB").history(period="6mo", interval="1d")
+vxn_d = yf.Ticker("^VXN").history(period="6mo", interval="1d")
+tnx_d = yf.Ticker("^TNX").history(period="6mo", interval="1d")
+nq_d  = yf.Ticker("QQQ").history(period="6mo", interval="1d")
 
 # ---- HELPER FUNCTIONS ----
 def last(df):
@@ -60,6 +66,18 @@ def get_pct_change(df):
     prev = df['Close'].iloc[-2]
     if prev == 0: return 0
     return round(((df['Close'].iloc[-1] - prev) / prev) * 100, 2)
+
+def safe_corr(d1, d2, window=20):
+    """Robust rolling correlation aligned on calendar date (tz-safe)."""
+    if d1.empty or d2.empty or len(d1) < window or len(d2) < window:
+        return 0.00
+    a = pd.Series(d1['Close'].values, index=[t.date() for t in d1.index])
+    b = pd.Series(d2['Close'].values, index=[t.date() for t in d2.index])
+    comb = pd.concat([a, b], axis=1, join='inner').dropna()
+    if len(comb) < window:
+        return 0.00
+    c = comb.iloc[:, 0].rolling(window).corr(comb.iloc[:, 1]).dropna()
+    return round(c.iloc[-1], 2) if not c.empty else 0.00
 
 def candle_chart(df, name):
     if df.empty:
@@ -76,18 +94,18 @@ def candle_chart(df, name):
                   annotation_text=f"{round(last_close,2)}", annotation_position="right", annotation_font_color="#4fc3f7")
     fig.update_layout(
         paper_bgcolor="#0d0d0d", plot_bgcolor="#0d0d0d", height=350, margin=dict(l=0, r=5, t=25, b=0),
-        xaxis_rangeslider_visible=False, showlegend=False, 
+        xaxis_rangeslider_visible=False, showlegend=False,
         title=dict(text=name, font=dict(size=13, color="#bbbbbb")),
-        dragmode='pan' # <-- Enables dragging sideways/upwards by default
+        dragmode='pan'
     )
     fig.update_xaxes(gridcolor="#1a3a4a", gridwidth=1, rangebreaks=[dict(bounds=["sat", "mon"])], tickfont=dict(color="#777"))
     fig.update_yaxes(side="right", gridcolor="#1a3a4a", gridwidth=1, tickfont=dict(color="#777"))
     st.plotly_chart(fig, use_container_width=True)
 
-# ============ MACRO ALERT BOX ============
-dxy_pct = get_pct_change(dxy_h)
-vxn_pct = get_pct_change(vxn_h)
-tnx_pct = get_pct_change(tnx_h)
+# ============ MACRO ALERT BOX (daily-based) ============
+dxy_pct = get_pct_change(dxy_d)
+vxn_pct = get_pct_change(vxn_d)
+tnx_pct = get_pct_change(tnx_d)
 
 alerts = []
 if vxn_pct >= 5: alerts.append(f"🚨 VXN SPIKING (+{vxn_pct}%) — Extreme fear surging. Do not short NQ.")
@@ -97,7 +115,7 @@ if tnx_pct >= 2.5: alerts.append(f"📈 Yields Spiking (+{tnx_pct}%) — Tech st
 if alerts:
     st.error("\n\n".join(alerts))
 else:
-    st.success("✅ Macro trends are calm. No violent moves detected today.")
+    st.success("✅ Macro trends are calm. No violent daily moves detected.")
 
 # ============ TABS ============
 tab1, tab2, tab3 = st.tabs(["📊 Macro & Charts", "📰 Live News", "🤖 Intermarket Monitor"])
@@ -119,8 +137,8 @@ with tab1:
 with tab2:
     soxx_h = yf.Ticker("SOXX").history(period="1d")
     st.markdown(
-        f'<div class="macro-strip"><b>DXY</b> ${last(dxy_h)} &nbsp;·&nbsp; '
-        f'<b>VXN</b> {last(vxn_h)} &nbsp;·&nbsp; <b>10Y</b> {last(tnx_h)}% &nbsp;·&nbsp; '
+        f'<div class="macro-strip"><b>DXY</b> ${last(dxy_d)} &nbsp;·&nbsp; '
+        f'<b>VXN</b> {last(vxn_d)} &nbsp;·&nbsp; <b>10Y</b> {last(tnx_d)}% &nbsp;·&nbsp; '
         f'<b>SOXX</b> ${last(soxx_h)}</div>', unsafe_allow_html=True)
 
     keywords = ['tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft', 'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond', 'fed', 'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs', 'market', 'rally', 'sell-off', 'stock', 's&p', 'dow', 'export', 'ban']
@@ -171,24 +189,20 @@ with tab2:
     else:
         st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
 
-# ---- TAB 3: INTERMARKET MONITOR ----
+# ---- TAB 3: INTERMARKET MONITOR (daily-based, crash-proof) ----
 with tab3:
     st.markdown("### 🤖 Mean Reversion Intermarket Monitor")
-    st.caption("Pulls live VXN (Nasdaq Volatility) & calculates 20-day rolling correlation.")
-    nq_proxy = yf.Ticker("QQQ").history(period="3mo", interval="1d")
-    vxn_now = round(vxn_h['Close'].iloc[-1], 2) if not vxn_h.empty else 0
-    tnx_now = round(tnx_h['Close'].iloc[-1], 2) if not tnx_h.empty else 0
-    dxy_now = round(dxy_h['Close'].iloc[-1], 2) if not dxy_h.empty else 0
+    st.caption("Always uses DAILY data for the 20-day correlation, regardless of chart timeframe.")
 
-    if not vxn_h.empty and not nq_proxy.empty:
-        combined = pd.DataFrame({'NQ': nq_proxy['Close'], 'VXN': vxn_h['Close']}).dropna()
-        corr_20d = round(combined['NQ'].rolling(20).corr(combined['VXN']).iloc[-1], 2)
-    else: corr_20d = 0.00
+    vxn_now = round(vxn_d['Close'].iloc[-1], 2) if not vxn_d.empty else 0
+    tnx_now = round(tnx_d['Close'].iloc[-1], 2) if not tnx_d.empty else 0
+    dxy_now = round(dxy_d['Close'].iloc[-1], 2) if not dxy_d.empty else 0
+    corr_20d = safe_corr(nq_d, vxn_d)
 
     col1, col2, col3, col4 = st.columns(4)
-    with col1: st.metric("VXN (Nasdaq Fear)", f"{vxn_now}", delta=get_delta(vxn_h))
-    with col2: st.metric("10Y Yield", f"{tnx_now}%", delta=get_delta(tnx_h))
-    with col3: st.metric("DXY", f"${dxy_now}", delta=get_delta(dxy_h))
+    with col1: st.metric("VXN (Nasdaq Fear)", f"{vxn_now}", delta=get_delta(vxn_d))
+    with col2: st.metric("10Y Yield", f"{tnx_now}%", delta=get_delta(tnx_d))
+    with col3: st.metric("DXY", f"${dxy_now}", delta=get_delta(dxy_d))
     with col4: st.metric("20D NQ/VXN Corr", f"{corr_20d}")
 
     st.markdown("---")
