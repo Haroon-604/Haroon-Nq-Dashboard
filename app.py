@@ -33,7 +33,7 @@ if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()
 
-# ============ TIMEFRAME SELECTOR (affects CHARTS only) ============
+# ============ TIMEFRAME SELECTOR ============
 timeframe = st.selectbox("📅 Chart Timeframe", ["1 Hour", "Daily", "Weekly"], index=1)
 tf_map = {
     "1 Hour": {"interval": "1h", "period": "1mo"},
@@ -42,16 +42,17 @@ tf_map = {
 }
 params = tf_map[timeframe]
 
-# ---- CHART DATA (follows the dropdown) ----
+# ---- CHART DATA ----
 dxy_h = yf.Ticker("DX-Y.NYB").history(period=params["period"], interval=params["interval"])
 vxn_h = yf.Ticker("^VXN").history(period=params["period"], interval=params["interval"])
 tnx_h = yf.Ticker("^TNX").history(period=params["period"], interval=params["interval"])
 
-# ---- DAILY DATA (always daily for Alerts + Monitor) ----
+# ---- DAILY DATA ----
 dxy_d = yf.Ticker("DX-Y.NYB").history(period="6mo", interval="1d")
 vxn_d = yf.Ticker("^VXN").history(period="6mo", interval="1d")
 tnx_d = yf.Ticker("^TNX").history(period="6mo", interval="1d")
 nq_d  = yf.Ticker("QQQ").history(period="6mo", interval="1d")
+soxx_d = yf.Ticker("SOXX").history(period="6mo", interval="1d")
 
 # ---- HELPER FUNCTIONS ----
 def last(df):
@@ -101,7 +102,7 @@ def candle_chart(df, name):
     fig.update_yaxes(side="right", gridcolor="#1a3a4a", gridwidth=1, tickfont=dict(color="#777"))
     st.plotly_chart(fig, use_container_width=True)
 
-# ============ MACRO ALERT BOX (daily-based) ============
+# ============ MACRO ALERT BOX ============
 dxy_pct = get_pct_change(dxy_d)
 vxn_pct = get_pct_change(vxn_d)
 tnx_pct = get_pct_change(tnx_d)
@@ -132,25 +133,20 @@ with tab1:
         st.metric("10Y Yield", f"{last(tnx_h)}%", delta=get_delta(tnx_h))
         candle_chart(tnx_h, "US 10Y")
 
-    # ---- NQ KEY LEVELS FOR MEAN REVERSION ----
     st.markdown("---")
     st.markdown("### 🎯 NQ Mean Reversion Levels (Daily)")
-
     ndx_data = yf.Ticker("^NDX").history(period="5d", interval="1d")
-
     if not ndx_data.empty and len(ndx_data) >= 2:
         prev_high = round(ndx_data['High'].iloc[-2], 2)
         prev_low = round(ndx_data['Low'].iloc[-2], 2)
         prev_close = round(ndx_data['Close'].iloc[-2], 2)
         current_price = round(ndx_data['Close'].iloc[-1], 2)
         daily_range = round(prev_high - prev_low, 2)
-
         lev1, lev2, lev3, lev4 = st.columns(4)
         with lev1: st.metric("Prev High", f"{prev_high}")
         with lev2: st.metric("Prev Low", f"{prev_low}")
         with lev3: st.metric("Prev Close", f"{prev_close}")
         with lev4: st.metric("Daily Range", f"{daily_range} pts")
-
         mid_point = round((prev_high + prev_low) / 2, 2)
         if current_price > prev_high:
             st.info(f"🚀 **Above yesterday's high ({prev_high}).** Breakout mode — do NOT short. Wait for a retest of {prev_high} as support.")
@@ -165,11 +161,10 @@ with tab1:
 
 # ---- TAB 2: COMPACT NEWS ----
 with tab2:
-    soxx_h = yf.Ticker("SOXX").history(period="1d")
     st.markdown(
         f'<div class="macro-strip"><b>DXY</b> ${last(dxy_d)} &nbsp;·&nbsp; '
         f'<b>VXN</b> {last(vxn_d)} &nbsp;·&nbsp; <b>10Y</b> {last(tnx_d)}% &nbsp;·&nbsp; '
-        f'<b>SOXX</b> ${last(soxx_h)}</div>', unsafe_allow_html=True)
+        f'<b>SOXX</b> ${last(soxx_d)}</div>', unsafe_allow_html=True)
 
     keywords = ['tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft', 'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond', 'fed', 'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs', 'market', 'rally', 'sell-off', 'stock', 's&p', 'dow', 'export', 'ban']
     feed_urls = [
@@ -219,7 +214,7 @@ with tab2:
     else:
         st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
 
-# ---- TAB 3: INTERMARKET MONITOR (daily-based, crash-proof) ----
+# ---- TAB 3: INTERMARKET MONITOR ----
 with tab3:
     st.markdown("### 🤖 Mean Reversion Intermarket Monitor")
     st.caption("Always uses DAILY data for the 20-day correlation, regardless of chart timeframe.")
@@ -255,6 +250,37 @@ with tab3:
         st.success(f"Correlation is **{corr_20d}**. VXN is a **RELIABLE** inverse signal right now. When VXN spikes, NQ drops.")
     else:
         st.warning(f"Correlation is **{corr_20d}**. VXN and NQ are decoupled. **Do not blindly trust VXN for direction.** Rely on price action.")
+
+# ---- TECH SECTOR IMPACT CHECK (NEW!) ----
+st.markdown("---")
+st.markdown("### 🔍 Overnight & Morning Tech Impact")
+st.caption("Did news affect NVDA, AAPL, MSFT, TSM, or Chips overnight?")
+
+tech_col1, tech_col2 = st.columns(2)
+with tech_col1: 
+    st.metric("SOXX (Semiconductors)", f"${last(soxx_d)}", delta=get_delta(soxx_d))
+with tech_col2: 
+    st.metric("QQQ (Nasdaq 100)", f"${last(nq_d)}", delta=get_delta(nq_d))
+
+# Filter for high-impact tech news
+tech_keywords = ['nvda', 'amd', 'tsm', 'apple', 'microsoft', 'meta', 'google', 'amazon', 'ai', 'chip', 'semiconductor', 'earnings', 'tech']
+tech_news = [item for item in fresh if any(k in item["Headline"].lower() for k in tech_keywords)][:3]
+
+if tech_news:
+    st.markdown("**📰 Top 3 Breaking Tech Headlines:**")
+    for item in tech_news:
+        st.markdown(f'<div class="compact-news"><a href="{item["Link"]}" target="_blank">🔹 {item["Headline"]}</a> <span class="ts">· {item["Time"]} EST</span></div>', unsafe_allow_html=True)
+    
+    # Simple logic: if SOXX is down significantly, warn about longs
+    soxx_delta = get_delta(soxx_d)
+    if soxx_delta < -2.0:
+        st.error(f"⚠️ **Semiconductors are down {soxx_delta}% today.** Tech is under heavy pressure. Avoid Long mean reversion setups unless NQ is at major weekly demand.")
+    elif soxx_delta > 2.0:
+        st.success(f"✅ **Semiconductors are up {soxx_delta}% today.** Tech is leading. Favor Long setups on pullbacks.")
+    else:
+        st.info("ℹ️ Semiconductors are flat. Trade standard NQ price action.")
+else:
+    st.info("No major breaking tech news in the last 12 hours. Trade standard price action.")
 
 # ---- MORNING CHECKLIST (SIDE-BY-SIDE) ----
 st.markdown("---")
