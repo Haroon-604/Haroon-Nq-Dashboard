@@ -224,60 +224,54 @@ with right_col:
     <div class="checklist-header">7. 📝 Post-Trade</div>
     <div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
     """, unsafe_allow_html=True)
-  # ---- TAB 3: INTERMARKET MONITOR ----
-# Add this to your tabs list at the top of the file: 
-# tab1, tab2, tab3 = st.tabs(["📊 Macro & Charts", "📰 Live News", "🤖 Intermarket Monitor"])
-
+  # ---- TAB 3: INTERMARKET MONITOR (V2 with VXN & Correlation) ----
 with tab3:
     st.markdown("### 🤖 Mean Reversion Intermarket Monitor")
-    st.caption("Rules-based confirmation for NQ/MNQ setups. Updates every 15 min.")
-    
-    # Fetch latest intraday data for thresholds
-    vix_now = yf.Ticker("^VIX").history(period="1d")['Close'].iloc[-1] if not yf.Ticker("^VIX").history(period="1d").empty else 0
-    tnx_now = yf.Ticker("^TNX").history(period="1d")['Close'].iloc[-1] if not yf.Ticker("^TNX").history(period="1d").empty else 0
-    dxy_now = yf.Ticker("DX-Y.NYB").history(period="1d")['Close'].iloc[-1] if not yf.Ticker("DX-Y.NYB").history(period="1d").empty else 0
+    st.caption("Pulls live VXN (Nasdaq Volatility) & calculates 20-day rolling correlation.")
 
-    col1, col2, col3 = st.columns(3)
-    with col1: st.metric("VIX (Current)", f"{round(vix_now, 2)}")
-    with col2: st.metric("10Y Yield (Current)", f"{round(tnx_now, 2)}%")
-    with col3: st.metric("DXY (Current)", f"${round(dxy_now, 2)}")
+    # Fetch VXN and QQQ (NQ proxy) for correlation
+    vxn_h = yf.Ticker("^VXN").history(period="3mo", interval="1d")
+    nq_proxy = yf.Ticker("QQQ").history(period="3mo", interval="1d")
 
-    st.markdown("---")
-    
-    # ---- THRESHOLD LOGIC (Edit these numbers to fit current market regime) ----
-    # Example thresholds for current market (adjust as needed)
-    vix_high, vix_low = 22.0, 15.0
-    tnx_high, tnx_low = 4.50, 4.10
-    dxy_high, dxy_low = 105.0, 102.0
+    # Calculate current levels
+    vix_now = round(vix_h['Close'].iloc[-1], 2) if not vix_h.empty else 0
+    vxn_now = round(vxn_h['Close'].iloc[-1], 2) if not vxn_h.empty else 0
+    tnx_now = round(tnx_h['Close'].iloc[-1], 2) if not tnx_h.empty else 0
+    dxy_now = round(dxy_h['Close'].iloc[-1], 2) if not dxy_h.empty else 0
 
-    # Calculate Bias Score (-3 = Strong Short Bias, +3 = Strong Long Bias)
-    score = 0
-    
-    # VIX Logic
-    if vix_now > vix_high: score -= 1
-    elif vix_now < vix_low: score += 1
-    
-    # TNX Logic
-    if tnx_now > tnx_high: score -= 1
-    elif tnx_now < tnx_low: score += 1
-        
-    # DXY Logic
-    if dxy_now > dxy_high: score -= 1
-    elif dxy_now < dxy_low: score += 1
-
-    # Display the Verdict
-    if score >= 2:
-        st.success(f"### ✅ LONG BIAS CONFIRMED (Score: +{score})")
-        st.info("Intermarkets support buying the dip in NQ. Look for oversold mean reversion longs at demand zones.")
-    elif score <= -2:
-        st.error(f"### 🛑 SHORT BIAS CONFIRMED (Score: {score})")
-        st.warning("Intermarkets support fading rallies in NQ. Look for overbought mean reversion shorts at supply zones.")
+    # 20-Day Rolling Correlation (QQQ vs VXN)
+    if not vxn_h.empty and not nq_proxy.empty:
+        combined = pd.DataFrame({'NQ': nq_proxy['Close'], 'VXN': vxn_h['Close']}).dropna()
+        corr_20d = round(combined['NQ'].rolling(20).corr(combined['VXN']).iloc[-1], 2)
     else:
-        st.warning(f"### ⚠️ NO CLEAR BIAS (Score: {score})")
-        st.info("Intermarkets are mixed or neutral. Stand aside, reduce size, or wait for 10:15 AM EST breakout.")
+        corr_20d = 0.00
+
+    col1, col2, col3, col4 = st.columns(4)
+    with col1: st.metric("VIX (S&P Fear)", f"{vix_now}")
+    with col2: st.metric("VXN (Nasdaq Fear)", f"{vxn_now}")
+    with col3: st.metric("10Y Yield", f"{tnx_now}%")
+    with col4: st.metric("20D NQ/VXN Corr", f"{corr_20d}")
 
     st.markdown("---")
-    st.markdown("**⚙️ Threshold Rules:**")
-    st.markdown(f"- **VIX:** > {vix_high} (Fear/Short) | < {vix_low} (Greed/Long)")
-    st.markdown(f"- **10Y Yield:** > {tnx_high}% (Pressure/Short) | < {tnx_low}% (Relief/Long)")
-    st.markdown(f"- **DXY:** > {dxy_high} (Strong Dollar/Short) | < {dxy_low} (Weak Dollar/Long)")
+
+    # ---- VERDICT LOGIC ----
+    # VXN Thresholds for Nasdaq Mean Reversion
+    if vxn_now >= 30:
+        st.error(f"### 🚨 PANIC ZONE (VXN: {vxn_now})")
+        st.info("VXN is above 30. This is capitulation territory. **If NQ flushes into major demand, this is a high-probability LONG mean reversion setup.** Do not short here.")
+    elif vxn_now >= 25:
+        st.warning(f"### ⚠️ HIGH STRESS (VXN: {vxn_now})")
+        st.info("VXN is elevated. NQ swings will be violent. Reduce size to 1 MNQ. Only take A+ setups at clear Supply/Demand.")
+    elif vxn_now <= 15:
+        st.success(f"### ✅ COMPLACENCY (VXN: {vxn_now})")
+        st.info("VXN is very low. Market is grinding. Tight stops required. Watch out for sudden VIX spikes.")
+    else:
+        st.markdown(f"### 🟢 NORMAL CHOP (VXN: {vxn_now})")
+        st.info("Standard mean reversion rules apply. Follow your 20 MA / 200 MA pullback rules.")
+
+    st.markdown("---")
+    st.markdown("**🧠 How to use the Correlation:**")
+    if corr_20d < -0.5:
+        st.success(f"Correlation is **{corr_20d}**. VXN is a **RELIABLE** inverse signal right now. When VXN spikes, NQ drops. When VXN rolls over, buy NQ.")
+    else:
+        st.warning(f"Correlation is **{corr_20d}**. VXN and NQ are decoupled right now. **Do not blindly trust VIX/VXN for direction.** Rely on price action and your Daily S/R.")
