@@ -137,48 +137,52 @@ with tab2:
                 )
     else:
         st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
-
-# ---- MORNING CHECKLIST ----
+      # ---- MORNING CHECKLIST (SIDE-BY-SIDE) ----
 st.markdown("---")
 st.markdown("### 📋 Morning Routine & Trading Rules")
 
-checklist_html = """
-<div class="checklist-header">1. ⏰ Timing & Session Restrictions</div>
-<div class="checklist-item">🚫 No trading before 10:00 AM ET.</div>
-<div class="checklist-item">🚫 No Asia session trading (6:00 PM ET) at all.</div>
+left_col, right_col = st.columns(2)
 
-<div class="checklist-header">2. 🧠 Pre-Market Macro & Emotional Check</div>
-<div class="checklist-item">🌍 Market context: Review overall micro and macro conditions.</div>
-<div class="checklist-item">📅 Economic calendar: Check for major news (CPI, PPI, NFP, FOMC, ISM, auctions).</div>
-<div class="checklist-item">📊 Bond market: Check how bonds are performing.</div>
-<div class="checklist-item">🧘 Emotional check (#9): Assess your headspace—are your emotions good or bad today?</div>
+with left_col:
+    st.markdown("""
+    <div class="checklist-header">1. ⏰ Timing & Session Restrictions</div>
+    <div class="checklist-item">🚫 No trading before 10:00 AM ET.</div>
+    <div class="checklist-item">🚫 No Asia session trading (6:00 PM ET) at all.</div>
 
-<div class="checklist-header">3. ⚓ The 3-Step Pre-Market Anchor (Before 10:00 AM ET)</div>
-<div class="checklist-item">📏 Mark key daily moving averages: Daily 21 MA and 200 MA.</div>
-<div class="checklist-item">🗺️ Mark major zones: Top-down supply and demand levels.</div>
-<div class="checklist-item">🎯 Define bias: Set your allowed trade direction before the bell.</div>
+    <div class="checklist-header">2. 🧠 Pre-Market Macro & Emotional Check</div>
+    <div class="checklist-item">🌍 Market context: Review overall micro and macro conditions.</div>
+    <div class="checklist-item">📅 Economic calendar: Check for major news (CPI, PPI, NFP, FOMC, ISM, auctions).</div>
+    <div class="checklist-item">📊 Bond market: Check how bonds are performing.</div>
+    <div class="checklist-item">🧘 Emotional check (#9): Assess your headspace—are your emotions good or bad today?</div>
 
-<div class="checklist-header">4. 💻 Platform & Chart Setup</div>
-<div class="checklist-item">📈 Charts up: 1-minute and 5-minute charts with 20 MA and DEMA.</div>
-<div class="checklist-item">🙈 Hide P&L: Keep live P&L and distractions completely hidden during execution.</div>
-<div class="checklist-item">🔒 Platform lockouts: Enforce automated hard lockouts on TopstepX.</div>
+    <div class="checklist-header">3. ⚓ The 3-Step Pre-Market Anchor (Before 10:00 AM ET)</div>
+    <div class="checklist-item">📏 Mark key daily moving averages: Daily 21 MA and 200 MA.</div>
+    <div class="checklist-item">🗺️ Mark major zones: Top-down supply and demand levels.</div>
+    <div class="checklist-item">🎯 Define bias: Set your allowed trade direction before the bell.</div>
 
-<div class="checklist-header">5. 💰 Risk, Sizing & Base-Hit Rules</div>
-<div class="checklist-item"><span class="good">🧠 Mindset: Base hits only. Prioritize clean, green days—even $150+ secures a green day.</span></div>
-<div class="checklist-item">📉 Contract size: 2 micros (tight control, minimal drawdown room).</div>
-<div class="checklist-item"><span class="highlight">🛑 Daily Loss Limit (DLL): $250 hard lockout.</span></div>
-<div class="checklist-item">🔢 Max trades: 2 trades per day max.</div>
-<div class="checklist-item">🎯 Standard bracket: 25-point stop loss / 40-point take profit (hard TP lockout active).</div>
+    <div class="checklist-header">4. 💻 Platform & Chart Setup</div>
+    <div class="checklist-item">📈 Charts up: 1-minute and 5-minute charts with 20 MA and DEMA.</div>
+    <div class="checklist-item">🙈 Hide P&L: Keep live P&L and distractions completely hidden during execution.</div>
+    <div class="checklist-item">🔒 Platform lockouts: Enforce automated hard lockouts on TopstepX.</div>
+    """, unsafe_allow_html=True)
 
-<div class="checklist-header">6. ✅ Allowed Setups (No Improvising)</div>
-<div class="checklist-item">🔻 Overbought shorts at high supply.</div>
-<div class="checklist-item">🔺 Oversold longs at strong demand.</div>
-<div class="checklist-item">🚀 Holding breakouts while DEMA stays valid.</div>
-<div class="checklist-item">📉 20 MA setup after 10:15 AM ET in whichever direction it breaks.</div>
-<div class="checklist-item"><span class="highlight">🚫 Banned: No mid-chart counter-trend scalping unless at major S/R.</span></div>
+with right_col:
+    st.markdown("""
+    <div class="checklist-header">5. 💰 Risk, Sizing & Base-Hit Rules</div>
+    <div class="checklist-item"><span class="good">🧠 Mindset: Base hits only. Prioritize clean, green days—even $150+ secures a green day.</span></div>
+    <div class="checklist-item">📉 Contract size: 2 micros (tight control, minimal drawdown room).</div>
+    <div class="checklist-item"><span class="highlight">🛑 Daily Loss Limit (DLL): $250 hard lockout.</span></div>
+    <div class="checklist-item">🔢 Max trades: 2 trades per day max.</div>
+    <div class="checklist-item">🎯 Standard bracket: 25-point stop loss / 40-point take profit (hard TP lockout active).</div>
 
-<div class="checklist-header">7. 📝 Post-Trade</div>
-<div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
-"""
+    <div class="checklist-header">6. ✅ Allowed Setups (No Improvising)</div>
+    <div class="checklist-item">🔻 Overbought shorts at high supply.</div>
+    <div class="checklist-item">🔺 Oversold longs at strong demand.</div>
+    <div class="checklist-item">🚀 Holding breakouts while DEMA stays valid.</div>
+    <div class="checklist-item">📉 20 MA setup after 10:15 AM ET in whichever direction it breaks.</div>
+    <div class="checklist-item"><span class="highlight">🚫 Banned: No mid-chart counter-trend scalping unless at major S/R.</span></div>
 
-st.markdown(checklist_html, unsafe_allow_html=True)
+    <div class="checklist-header">7. 📝 Post-Trade</div>
+    <div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
+    """, unsafe_allow_html=True)
+
