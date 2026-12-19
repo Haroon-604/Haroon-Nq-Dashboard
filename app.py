@@ -133,6 +133,43 @@ with tab1:
     with c3:
         st.metric("10Y Yield", f"{last(tnx_h)}%", delta=get_delta(tnx_h))
         candle_chart(tnx_h, "US 10Y")
+          with c3:
+        st.metric("10Y Yield", f"{last(tnx_h)}%", delta=get_delta(tnx_h))
+        candle_chart(tnx_h, "US 10Y")
+
+    # ---- NQ KEY LEVELS FOR MEAN REVERSION ----
+    st.markdown("---")
+    st.markdown("### 🎯 NQ Mean Reversion Levels (Daily)")
+
+    ndx_data = yf.Ticker("^NDX").history(period="5d", interval="1d")
+
+    if not ndx_data.empty and len(ndx_data) >= 2:
+        prev_high = round(ndx_data['High'].iloc[-2], 2)
+        prev_low = round(ndx_data['Low'].iloc[-2], 2)
+        prev_close = round(ndx_data['Close'].iloc[-2], 2)
+        current_price = round(ndx_data['Close'].iloc[-1], 2)
+        daily_range = round(prev_high - prev_low, 2)
+
+        lev1, lev2, lev3, lev4 = st.columns(4)
+        with lev1: st.metric("Prev High", f"{prev_high}")
+        with lev2: st.metric("Prev Low", f"{prev_low}")
+        with lev3: st.metric("Prev Close", f"{prev_close}")
+        with lev4: st.metric("Daily Range", f"{daily_range} pts")
+
+        mid_point = round((prev_high + prev_low) / 2, 2)
+        if current_price > prev_high:
+            st.info(f"🚀 **Above yesterday's high ({prev_high}).** Breakout mode — do NOT short. Wait for a retest of {prev_high} as support.")
+        elif current_price < prev_low:
+            st.error(f"🩸 **Below yesterday's low ({prev_low}).** Breakdown — do NOT catch the knife. Wait for a reclaim of {prev_low}.")
+        elif current_price > mid_point:
+            st.success(f"🟢 **Upper half of range.** Bias bullish. Look for pullbacks to {mid_point} / {prev_close} to go LONG.")
+        else:
+            st.warning(f"🔴 **Lower half of range.** Bias bearish. Look for rallies to {mid_point} / {prev_close} to go SHORT.")
+    else:
+        st.warning("Waiting for market data to calculate levels...")
+
+# ---- TAB 2: COMPACT NEWS ----
+with tab2:
 
 # ---- TAB 2: COMPACT NEWS ----
 with tab2:
