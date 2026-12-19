@@ -1,5 +1,4 @@
 import streamlit as st
-import streamlit.components.v1 as components
 import yfinance as yf
 import feedparser
 import pandas as pd
@@ -69,7 +68,6 @@ def get_pct_change(df):
     return round(((df['Close'].iloc[-1] - prev) / prev) * 100, 2)
 
 def safe_corr(d1, d2, window=20):
-    """Robust rolling correlation aligned on calendar date (tz-safe)."""
     if d1.empty or d2.empty or len(d1) < window or len(d2) < window:
         return 0.00
     a = pd.Series(d1['Close'].values, index=[t.date() for t in d1.index])
@@ -133,9 +131,6 @@ with tab1:
     with c3:
         st.metric("10Y Yield", f"{last(tnx_h)}%", delta=get_delta(tnx_h))
         candle_chart(tnx_h, "US 10Y")
-          with c3:
-        st.metric("10Y Yield", f"{last(tnx_h)}%", delta=get_delta(tnx_h))
-        candle_chart(tnx_h, "US 10Y")
 
     # ---- NQ KEY LEVELS FOR MEAN REVERSION ----
     st.markdown("---")
@@ -167,9 +162,6 @@ with tab1:
             st.warning(f"🔴 **Lower half of range.** Bias bearish. Look for rallies to {mid_point} / {prev_close} to go SHORT.")
     else:
         st.warning("Waiting for market data to calculate levels...")
-
-# ---- TAB 2: COMPACT NEWS ----
-with tab2:
 
 # ---- TAB 2: COMPACT NEWS ----
 with tab2:
