@@ -4,6 +4,7 @@ import feedparser
 import pandas as pd
 import urllib.request
 import time
+import plotly.graph_objects as go
 from datetime import datetime, timezone, timedelta
 
 st.markdown('<meta http-equiv="refresh" content="900">', unsafe_allow_html=True)
@@ -42,6 +43,43 @@ tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
 def last(df):
     return round(df['Close'].iloc[-1], 2) if not df.empty else "N/A"
 
+def candle_chart(df, name):
+    """dxFeed-style dark candlestick chart"""
+    if df.empty:
+        st.info(f"No data for {name}")
+        return
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(
+        x=df.index,
+        open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
+        name=name,
+        increasing_line_color="#00e676", increasing_fillcolor="#00e676",
+        decreasing_line_color="#ff1744", decreasing_fillcolor="#ff1744",
+        line=dict(width=1),
+    ))
+    last_close = df["Close"].iloc[-1]
+    fig.add_hline(
+        y=last_close, line_dash="dot", line_color="#4fc3f7",
+        annotation_text=f"{round(last_close,2)}", annotation_position="right",
+        annotation_font_color="#4fc3f7",
+    )
+    fig.update_layout(
+        paper_bgcolor="#0d0d0d", plot_bgcolor="#0d0d0d",
+        height=300, margin=dict(l=0, r=5, t=25, b=0),
+        xaxis_rangeslider_visible=False, showlegend=False,
+        title=dict(text=name, font=dict(size=13, color="#bbbbbb")),
+    )
+    fig.update_xaxes(
+        gridcolor="#1a3a4a", gridwidth=1,
+        rangebreaks=[dict(bounds=["sat", "mon"])],
+        tickfont=dict(color="#777"),
+    )
+    fig.update_yaxes(
+        side="right", gridcolor="#1a3a4a", gridwidth=1,
+        tickfont=dict(color="#777"),
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
 tab1, tab2 = st.tabs(["📊 Macro & Charts", "📰 Live News"])
 
 # ---- TAB 1: CHARTS ----
@@ -49,13 +87,13 @@ with tab1:
     c1, c2, c3 = st.columns(3)
     with c1:
         st.metric("DXY", f"${last(dxy_h)}")
-        st.line_chart(dxy_h['Close'] if not dxy_h.empty else None)
+        candle_chart(dxy_h, "DXY")
     with c2:
         st.metric("VIX", f"{last(vix_h)}")
-        st.line_chart(vix_h['Close'] if not vix_h.empty else None)
+        candle_chart(vix_h, "VIX")
     with c3:
         st.metric("10Y Yield", f"{last(tnx_h)}%")
-        st.line_chart(tnx_h['Close'] if not tnx_h.empty else None)
+        candle_chart(tnx_h, "US 10Y")
 
 # ---- TAB 2: COMPACT NEWS ----
 with tab2:
@@ -137,7 +175,8 @@ with tab2:
                 )
     else:
         st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
-      # ---- MORNING CHECKLIST (SIDE-BY-SIDE) ----
+
+# ---- MORNING CHECKLIST (SIDE-BY-SIDE) ----
 st.markdown("---")
 st.markdown("### 📋 Morning Routine & Trading Rules")
 
@@ -185,4 +224,3 @@ with right_col:
     <div class="checklist-header">7. 📝 Post-Trade</div>
     <div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
     """, unsafe_allow_html=True)
-
