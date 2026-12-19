@@ -33,22 +33,29 @@ if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()
 
+# ============ TIMEFRAME SELECTOR ============
+timeframe = st.selectbox("📅 Select Chart Timeframe", ["1 Hour", "Daily", "Weekly"], index=1)
+tf_map = {
+    "1 Hour": {"interval": "1h", "period": "1mo"},
+    "Daily": {"interval": "1d", "period": "6mo"},
+    "Weekly": {"interval": "1wk", "period": "2y"}
+}
+params = tf_map[timeframe]
+
 # ============ FETCH MACRO ============
-dxy_h = yf.Ticker("DX-Y.NYB").history(period="1mo", interval="1d")
-vxn_h = yf.Ticker("^VXN").history(period="1mo", interval="1d")
-tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
+dxy_h = yf.Ticker("DX-Y.NYB").history(period=params["period"], interval=params["interval"])
+vxn_h = yf.Ticker("^VXN").history(period=params["period"], interval=params["interval"])
+tnx_h = yf.Ticker("^TNX").history(period=params["period"], interval=params["interval"])
 
 # ---- HELPER FUNCTIONS ----
 def last(df):
     return round(df['Close'].iloc[-1], 2) if not df.empty else "N/A"
 
 def get_delta(df):
-    """Calculates the daily change for the green/red arrows"""
     if df.empty or len(df) < 2: return 0
     return round(df['Close'].iloc[-1] - df['Close'].iloc[-2], 2)
 
 def get_pct_change(df):
-    """Calculates percentage move for alerts"""
     if df.empty or len(df) < 2: return 0
     prev = df['Close'].iloc[-2]
     if prev == 0: return 0
@@ -67,8 +74,12 @@ def candle_chart(df, name):
     last_close = df["Close"].iloc[-1]
     fig.add_hline(y=last_close, line_dash="dot", line_color="#4fc3f7",
                   annotation_text=f"{round(last_close,2)}", annotation_position="right", annotation_font_color="#4fc3f7")
-    fig.update_layout(paper_bgcolor="#0d0d0d", plot_bgcolor="#0d0d0d", height=300, margin=dict(l=0, r=5, t=25, b=0),
-                      xaxis_rangeslider_visible=False, showlegend=False, title=dict(text=name, font=dict(size=13, color="#bbbbbb")))
+    fig.update_layout(
+        paper_bgcolor="#0d0d0d", plot_bgcolor="#0d0d0d", height=350, margin=dict(l=0, r=5, t=25, b=0),
+        xaxis_rangeslider_visible=False, showlegend=False, 
+        title=dict(text=name, font=dict(size=13, color="#bbbbbb")),
+        dragmode='pan' # <-- Enables dragging sideways/upwards by default
+    )
     fig.update_xaxes(gridcolor="#1a3a4a", gridwidth=1, rangebreaks=[dict(bounds=["sat", "mon"])], tickfont=dict(color="#777"))
     fig.update_yaxes(side="right", gridcolor="#1a3a4a", gridwidth=1, tickfont=dict(color="#777"))
     st.plotly_chart(fig, use_container_width=True)
