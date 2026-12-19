@@ -10,7 +10,7 @@ from datetime import datetime, timezone, timedelta
 st.markdown('<meta http-equiv="refresh" content="900">', unsafe_allow_html=True)
 st.set_page_config(page_title="Haroon's NQ Dashboard", layout="wide")
 
-# ---- Compact CSS (smaller text, tight spacing) ----
+# ---- Compact CSS ----
 st.markdown("""<style>
   .compact-news { font-size:0.80rem; line-height:1.2; margin:0 0 0.30rem 0; }
   .compact-news a { text-decoration:none; color:#1f77b4; }
@@ -18,8 +18,6 @@ st.markdown("""<style>
   .macro-strip { font-size:0.82rem; color:#555; margin-bottom:0.5rem; }
   .macro-strip b { color:#111; }
   div[data-testid="stMetricValue"] { font-size:1.1rem; }
-  
-  /* Checklist Styles */
   .checklist-header { font-size: 0.85rem; font-weight: bold; color: #111; margin-top: 0.8rem; margin-bottom: 0.3rem; border-bottom: 1px solid #e0e0e0; padding-bottom: 0.2rem; }
   .checklist-item { font-size: 0.80rem; line-height: 1.3; margin: 0 0 0.25rem 0; color: #333; }
   .checklist-item b { color: #000; }
@@ -37,62 +35,73 @@ if st.button("🔄 Refresh now"):
 
 # ============ FETCH MACRO ============
 dxy_h = yf.Ticker("DX-Y.NYB").history(period="1mo", interval="1d")
-vxn_h = yf.Ticker("^VXN").history(period="1mo", interval="1d") # CHANGED TO VXN
+vxn_h = yf.Ticker("^VXN").history(period="1mo", interval="1d")
 tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
 
+# ---- HELPER FUNCTIONS ----
 def last(df):
     return round(df['Close'].iloc[-1], 2) if not df.empty else "N/A"
 
+def get_delta(df):
+    """Calculates the daily change for the green/red arrows"""
+    if df.empty or len(df) < 2: return 0
+    return round(df['Close'].iloc[-1] - df['Close'].iloc[-2], 2)
+
+def get_pct_change(df):
+    """Calculates percentage move for alerts"""
+    if df.empty or len(df) < 2: return 0
+    prev = df['Close'].iloc[-2]
+    if prev == 0: return 0
+    return round(((df['Close'].iloc[-1] - prev) / prev) * 100, 2)
+
 def candle_chart(df, name):
-    """dxFeed-style dark candlestick chart"""
     if df.empty:
         st.info(f"No data for {name}")
         return
     fig = go.Figure()
     fig.add_trace(go.Candlestick(
-        x=df.index,
-        open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
-        name=name,
-        increasing_line_color="#00e676", increasing_fillcolor="#00e676",
-        decreasing_line_color="#ff1744", decreasing_fillcolor="#ff1744",
-        line=dict(width=1),
+        x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
+        name=name, increasing_line_color="#00e676", increasing_fillcolor="#00e676",
+        decreasing_line_color="#ff1744", decreasing_fillcolor="#ff1744", line=dict(width=1),
     ))
     last_close = df["Close"].iloc[-1]
-    fig.add_hline(
-        y=last_close, line_dash="dot", line_color="#4fc3f7",
-        annotation_text=f"{round(last_close,2)}", annotation_position="right",
-        annotation_font_color="#4fc3f7",
-    )
-    fig.update_layout(
-        paper_bgcolor="#0d0d0d", plot_bgcolor="#0d0d0d",
-        height=300, margin=dict(l=0, r=5, t=25, b=0),
-        xaxis_rangeslider_visible=False, showlegend=False,
-        title=dict(text=name, font=dict(size=13, color="#bbbbbb")),
-    )
-    fig.update_xaxes(
-        gridcolor="#1a3a4a", gridwidth=1,
-        rangebreaks=[dict(bounds=["sat", "mon"])],
-        tickfont=dict(color="#777"),
-    )
-    fig.update_yaxes(
-        side="right", gridcolor="#1a3a4a", gridwidth=1,
-        tickfont=dict(color="#777"),
-    )
+    fig.add_hline(y=last_close, line_dash="dot", line_color="#4fc3f7",
+                  annotation_text=f"{round(last_close,2)}", annotation_position="right", annotation_font_color="#4fc3f7")
+    fig.update_layout(paper_bgcolor="#0d0d0d", plot_bgcolor="#0d0d0d", height=300, margin=dict(l=0, r=5, t=25, b=0),
+                      xaxis_rangeslider_visible=False, showlegend=False, title=dict(text=name, font=dict(size=13, color="#bbbbbb")))
+    fig.update_xaxes(gridcolor="#1a3a4a", gridwidth=1, rangebreaks=[dict(bounds=["sat", "mon"])], tickfont=dict(color="#777"))
+    fig.update_yaxes(side="right", gridcolor="#1a3a4a", gridwidth=1, tickfont=dict(color="#777"))
     st.plotly_chart(fig, use_container_width=True)
 
+# ============ MACRO ALERT BOX ============
+dxy_pct = get_pct_change(dxy_h)
+vxn_pct = get_pct_change(vxn_h)
+tnx_pct = get_pct_change(tnx_h)
+
+alerts = []
+if vxn_pct >= 5: alerts.append(f"🚨 VXN SPIKING (+{vxn_pct}%) — Extreme fear surging. Do not short NQ.")
+if dxy_pct >= 1.0: alerts.append(f"💵 Dollar Surging (+{dxy_pct}%) — Risk-off environment. NQ under pressure.")
+if tnx_pct >= 2.5: alerts.append(f"📈 Yields Spiking (+{tnx_pct}%) — Tech stocks will struggle.")
+
+if alerts:
+    st.error("\n\n".join(alerts))
+else:
+    st.success("✅ Macro trends are calm. No violent moves detected today.")
+
+# ============ TABS ============
 tab1, tab2, tab3 = st.tabs(["📊 Macro & Charts", "📰 Live News", "🤖 Intermarket Monitor"])
 
 # ---- TAB 1: CHARTS ----
 with tab1:
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.metric("DXY", f"${last(dxy_h)}")
+        st.metric("DXY", f"${last(dxy_h)}", delta=get_delta(dxy_h))
         candle_chart(dxy_h, "DXY")
     with c2:
-        st.metric("VXN (Nasdaq Vol)", f"{last(vxn_h)}") # CHANGED TO VXN
+        st.metric("VXN (Nasdaq Vol)", f"{last(vxn_h)}", delta=get_delta(vxn_h))
         candle_chart(vxn_h, "VXN")
     with c3:
-        st.metric("10Y Yield", f"{last(tnx_h)}%")
+        st.metric("10Y Yield", f"{last(tnx_h)}%", delta=get_delta(tnx_h))
         candle_chart(tnx_h, "US 10Y")
 
 # ---- TAB 2: COMPACT NEWS ----
@@ -101,15 +110,9 @@ with tab2:
     st.markdown(
         f'<div class="macro-strip"><b>DXY</b> ${last(dxy_h)} &nbsp;·&nbsp; '
         f'<b>VXN</b> {last(vxn_h)} &nbsp;·&nbsp; <b>10Y</b> {last(tnx_h)}% &nbsp;·&nbsp; '
-        f'<b>SOXX</b> ${last(soxx_h)}</div>',
-        unsafe_allow_html=True)
+        f'<b>SOXX</b> ${last(soxx_h)}</div>', unsafe_allow_html=True)
 
-    keywords = [
-        'tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft',
-        'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond', 'fed',
-        'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs', 'market',
-        'rally', 'sell-off', 'stock', 's&p', 'dow', 'export', 'ban'
-    ]
+    keywords = ['tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft', 'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond', 'fed', 'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs', 'market', 'rally', 'sell-off', 'stock', 's&p', 'dow', 'export', 'ban']
     feed_urls = [
         "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^NDX&region=US&lang=en-US",
         "https://feeds.finance.yahoo.com/rss/2.0/headline?s=QQQ&region=US&lang=en-US",
@@ -130,90 +133,63 @@ with tab2:
     for url in feed_urls:
         try:
             busted = url + ("&" if "?" in url else "?") + f"cb={int(time.time())}"
-            raw = urllib.request.urlopen(
-                urllib.request.Request(busted, headers=headers), timeout=10
-            ).read()
+            raw = urllib.request.urlopen(urllib.request.Request(busted, headers=headers), timeout=10).read()
             for entry in feedparser.parse(raw).entries[:15]:
                 title = entry.get('title', '')
-                if not any(k in title.lower() for k in keywords):
-                    continue
+                if not any(k in title.lower() for k in keywords): continue
                 pub = entry.get('published_parsed')
                 if pub:
                     dt = datetime(*pub[:6], tzinfo=timezone.utc)
-                    if (now_utc - dt).total_seconds() / 3600 > 36:
-                        continue
+                    if (now_utc-dt).total_seconds()/3600 > 36: continue
                     disp = (dt - timedelta(hours=5)).strftime('%b %d %I:%M%p')
                 else:
-                    disp = 'recent'
-                    dt = now_utc
-                items.append({
-                    "Headline": title,
-                    "Link": entry.get('link', '#'),
-                    "Time": disp,
-                    "_dt": dt
-                })
-        except Exception:
-            pass
+                    disp = 'recent'; dt = now_utc
+                items.append({"Headline":title,"Link":entry.get('link','#'),"Time":disp,"_dt":dt})
+        except Exception: pass
 
-    seen = set()
-    fresh = []
-    for it in sorted(items, key=lambda x: x["_dt"], reverse=True):
-        if it["Headline"] not in seen:
-            seen.add(it["Headline"])
-            fresh.append(it)
+    seen=set(); fresh=[]
+    for it in sorted(items, key=lambda x:x["_dt"], reverse=True):
+        if it["Headline"] not in seen: seen.add(it["Headline"]); fresh.append(it)
 
     if fresh:
         st.success(f"✅ {len(fresh)} fresh headlines")
         cols = st.columns(2)
         for i, it in enumerate(fresh[:40]):
             with cols[i % 2]:
-                st.markdown(
-                    f'<div class="compact-news"><a href="{it["Link"]}" target="_blank">'
-                    f'🔹 {it["Headline"]}</a> '
-                    f'<span class="ts">· {it["Time"]} EST</span></div>',
-                    unsafe_allow_html=True
-                )
+                st.markdown(f'<div class="compact-news"><a href="{it["Link"]}" target="_blank">🔹 {it["Headline"]}</a> <span class="ts">· {it["Time"]} EST</span></div>', unsafe_allow_html=True)
     else:
         st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
 
-# ---- TAB 3: INTERMARKET MONITOR (VXN & Correlation) ----
+# ---- TAB 3: INTERMARKET MONITOR ----
 with tab3:
     st.markdown("### 🤖 Mean Reversion Intermarket Monitor")
     st.caption("Pulls live VXN (Nasdaq Volatility) & calculates 20-day rolling correlation.")
-
-    # Fetch QQQ (NQ proxy) for correlation
     nq_proxy = yf.Ticker("QQQ").history(period="3mo", interval="1d")
-
-    # Current levels
     vxn_now = round(vxn_h['Close'].iloc[-1], 2) if not vxn_h.empty else 0
     tnx_now = round(tnx_h['Close'].iloc[-1], 2) if not tnx_h.empty else 0
     dxy_now = round(dxy_h['Close'].iloc[-1], 2) if not dxy_h.empty else 0
 
-    # 20-Day Rolling Correlation (QQQ vs VXN)
     if not vxn_h.empty and not nq_proxy.empty:
         combined = pd.DataFrame({'NQ': nq_proxy['Close'], 'VXN': vxn_h['Close']}).dropna()
         corr_20d = round(combined['NQ'].rolling(20).corr(combined['VXN']).iloc[-1], 2)
-    else:
-        corr_20d = 0.00
+    else: corr_20d = 0.00
 
     col1, col2, col3, col4 = st.columns(4)
-    with col1: st.metric("VXN (Nasdaq Fear)", f"{vxn_now}")
-    with col2: st.metric("10Y Yield", f"{tnx_now}%")
-    with col3: st.metric("DXY", f"${dxy_now}")
+    with col1: st.metric("VXN (Nasdaq Fear)", f"{vxn_now}", delta=get_delta(vxn_h))
+    with col2: st.metric("10Y Yield", f"{tnx_now}%", delta=get_delta(tnx_h))
+    with col3: st.metric("DXY", f"${dxy_now}", delta=get_delta(dxy_h))
     with col4: st.metric("20D NQ/VXN Corr", f"{corr_20d}")
 
     st.markdown("---")
-
-    # ---- VERDICT LOGIC ----
     if vxn_now >= 30:
         st.error(f"### 🚨 PANIC ZONE (VXN: {vxn_now})")
-        st.info("VXN is above 30. This is capitulation territory. **If NQ flushes into major demand, this is a high-probability LONG mean reversion setup.** Do not short here.")
+        st.info("VXN is above 30. Capitulation territory. **If NQ flushes into major demand, look for LONG mean reversion.** Do not short here.")
     elif vxn_now >= 25:
         st.warning(f"### ⚠️ HIGH STRESS (VXN: {vxn_now})")
-        st.info("VXN is elevated. NQ swings will be violent. Reduce size to 1 MNQ. Only take A+ setups at clear Supply/Demand.")
+        st.info("VXN is elevated. NQ swings will be violent. Reduce size to 1 MNQ. Only take A+ setups.")
     elif vxn_now <= 15:
         st.success(f"### ✅ COMPLACENCY (VXN: {vxn_now})")
-        st.info("VXN is very low. Market is grinding. Tight stops required. Watch out for sudden VXN spikes.")
+        st.info("VXN is very low. Market is grinding. Tight stops required. Watch out for sudden spikes.")
     else:
         st.markdown(f"### 🟢 NORMAL CHOP (VXN: {vxn_now})")
         st.info("Standard mean reversion rules apply. Follow your 20 MA / 200 MA pullback rules.")
@@ -221,14 +197,13 @@ with tab3:
     st.markdown("---")
     st.markdown("**🧠 How to use the Correlation:**")
     if corr_20d < -0.5:
-        st.success(f"Correlation is **{corr_20d}**. VXN is a **RELIABLE** inverse signal right now. When VXN spikes, NQ drops. When VXN rolls over, buy NQ.")
+        st.success(f"Correlation is **{corr_20d}**. VXN is a **RELIABLE** inverse signal right now. When VXN spikes, NQ drops.")
     else:
-        st.warning(f"Correlation is **{corr_20d}**. VXN and NQ are decoupled right now. **Do not blindly trust VXN for direction.** Rely on price action and your Daily S/R.")
+        st.warning(f"Correlation is **{corr_20d}**. VXN and NQ are decoupled. **Do not blindly trust VXN for direction.** Rely on price action.")
 
 # ---- MORNING CHECKLIST (SIDE-BY-SIDE) ----
 st.markdown("---")
 st.markdown("### 📋 Morning Routine & Trading Rules")
-
 left_col, right_col = st.columns(2)
 
 with left_col:
@@ -236,18 +211,15 @@ with left_col:
     <div class="checklist-header">1. ⏰ Timing & Session Restrictions</div>
     <div class="checklist-item">🚫 No trading before 10:00 AM ET.</div>
     <div class="checklist-item">🚫 No Asia session trading (6:00 PM ET) at all.</div>
-
     <div class="checklist-header">2. 🧠 Pre-Market Macro & Emotional Check</div>
     <div class="checklist-item">🌍 Market context: Review overall micro and macro conditions.</div>
     <div class="checklist-item">📅 Economic calendar: Check for major news (CPI, PPI, NFP, FOMC, ISM, auctions).</div>
     <div class="checklist-item">📊 Bond market: Check how bonds are performing.</div>
     <div class="checklist-item">🧘 Emotional check (#9): Assess your headspace—are your emotions good or bad today?</div>
-
     <div class="checklist-header">3. ⚓ The 3-Step Pre-Market Anchor (Before 10:00 AM ET)</div>
     <div class="checklist-item">📏 Mark key daily moving averages: Daily 21 MA and 200 MA.</div>
     <div class="checklist-item">🗺️ Mark major zones: Top-down supply and demand levels.</div>
     <div class="checklist-item">🎯 Define bias: Set your allowed trade direction before the bell.</div>
-
     <div class="checklist-header">4. 💻 Platform & Chart Setup</div>
     <div class="checklist-item">📈 Charts up: 1-minute and 5-minute charts with 20 MA and DEMA.</div>
     <div class="checklist-item">🙈 Hide P&L: Keep live P&L and distractions completely hidden during execution.</div>
@@ -262,14 +234,12 @@ with right_col:
     <div class="checklist-item"><span class="highlight">🛑 Daily Loss Limit (DLL): $250 hard lockout.</span></div>
     <div class="checklist-item">🔢 Max trades: 2 trades per day max.</div>
     <div class="checklist-item">🎯 Standard bracket: 25-point stop loss / 40-point take profit (hard TP lockout active).</div>
-
     <div class="checklist-header">6. ✅ Allowed Setups (No Improvising)</div>
     <div class="checklist-item">🔻 Overbought shorts at high supply.</div>
     <div class="checklist-item">🔺 Oversold longs at strong demand.</div>
     <div class="checklist-item">🚀 Holding breakouts while DEMA stays valid.</div>
     <div class="checklist-item">📉 20 MA setup after 10:15 AM ET in whichever direction it breaks.</div>
     <div class="checklist-item"><span class="highlight">🚫 Banned: No mid-chart counter-trend scalping unless at major S/R.</span></div>
-
     <div class="checklist-header">7. 📝 Post-Trade</div>
     <div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
     """, unsafe_allow_html=True)
