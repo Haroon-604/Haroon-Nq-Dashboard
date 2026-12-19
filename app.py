@@ -31,7 +31,9 @@ if st.button("🔄 Refresh now"):
 dxy_h = yf.Ticker("DX-Y.NYB").history(period="1mo", interval="1d")
 vix_h = yf.Ticker("^VIX").history(period="1mo", interval="1d")
 tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
-def last(df): return round(df['Close'].iloc[-1],2) if not df.empty else "N/A"
+
+def last(df):
+    return round(df['Close'].iloc[-1], 2) if not df.empty else "N/A"
 
 tab1, tab2 = st.tabs(["📊 Macro & Charts", "📰 Live News"])
 
@@ -51,16 +53,19 @@ with tab1:
 # ---- TAB 2: COMPACT NEWS ----
 with tab2:
     # thin macro-number strip so numbers stay on screen
+    soxx_h = yf.Ticker("SOXX").history(period="1d")
     st.markdown(
         f'<div class="macro-strip"><b>DXY</b> ${last(dxy_h)} &nbsp;·&nbsp; '
         f'<b>VIX</b> {last(vix_h)} &nbsp;·&nbsp; <b>10Y</b> {last(tnx_h)}% &nbsp;·&nbsp; '
-        f'<b>SOXX</b> {last(yf.Ticker("SOXX").history(period="1d"))}</div>',
+        f'<b>SOXX</b> ${last(soxx_h)}</div>',
         unsafe_allow_html=True)
 
-    keywords = ['tariff','semi','chip','nvda','amd','tsm','apple','microsoft','google',
-                'amazon','meta','tesla','tech war','yield','bond','fed','nasdaq','nq',
-                'interest rate','inflation','cpi','jobs','market','rally','sell-off',
-                'stock','s&p','dow','export','ban']
+    keywords = [
+        'tariff', 'semi', 'chip', 'nvda', 'amd', 'tsm', 'apple', 'microsoft',
+        'google', 'amazon', 'meta', 'tesla', 'tech war', 'yield', 'bond', 'fed',
+        'nasdaq', 'nq', 'interest rate', 'inflation', 'cpi', 'jobs', 'market',
+        'rally', 'sell-off', 'stock', 's&p', 'dow', 'export', 'ban'
+    ]
     feed_urls = [
         "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^NDX&region=US&lang=en-US",
         "https://feeds.finance.yahoo.com/rss/2.0/headline?s=QQQ&region=US&lang=en-US",
@@ -74,41 +79,56 @@ with tab2:
         "https://feeds.marketwatch.com/marketwatch/marketpulse/",
         "https://www.cnbc.com/id/100003114/device/rss/rss.html",
     ]
-    headers = {"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     now_utc = datetime.now(timezone.utc)
     items = []
+
     for url in feed_urls:
         try:
             busted = url + ("&" if "?" in url else "?") + f"cb={int(time.time())}"
-            raw = urllib.request.urlopen(urllib.request.Request(busted, headers=headers), timeout=10).read()
+            raw = urllib.request.urlopen(
+                urllib.request.Request(busted, headers=headers), timeout=10
+            ).read()
             for entry in feedparser.parse(raw).entries[:15]:
-                title = entry.get('title','')
-                if not any(k in title.lower() for k in keywords): continue
+                title = entry.get('title', '')
+                if not any(k in title.lower() for k in keywords):
+                    continue
                 pub = entry.get('published_parsed')
                 if pub:
                     dt = datetime(*pub[:6], tzinfo=timezone.utc)
-                    if (now_utc-dt).total_seconds()/3600 > 36: continue
+                    if (now_utc - dt).total_seconds() / 3600 > 36:
+                        continue
                     disp = (dt - timedelta(hours=5)).strftime('%b %d %I:%M%p')
                 else:
-                    disp = 'recent'; dt = now_utc
-                items.append({"Headline":title,"Link":entry.get('link','#'),"Time":disp,"_dt":dt})
-        except Exception: pass
+                    disp = 'recent'
+                    dt = now_utc
+                items.append({
+                    "Headline": title,
+                    "Link": entry.get('link', '#'),
+                    "Time": disp,
+                    "_dt": dt
+                })
+        except Exception:
+            pass
 
-    seen=set(); fresh=[]
-    for it in sorted(items, key=lambda x:x["_dt"], reverse=True):
+    seen = set()
+    fresh = []
+    for it in sorted(items, key=lambda x: x["_dt"], reverse=True):
         if it["Headline"] not in seen:
-            seen.add(it["Headline"]); fresh.append(it)
+            seen.add(it["Headline"])
+            fresh.append(it)
 
     if fresh:
         st.success(f"✅ {len(fresh)} fresh headlines")
-        cols = st.columns(2)          # <-- change to 3 for even tighter on a wide screen
-           for i, it in enumerate(fresh[:40]):
-             
+        cols = st.columns(2)
+        for i, it in enumerate(fresh[:40]):
             with cols[i % 2]:
                 st.markdown(
-                    f'<div class="compact-news"><a href="{it["Link"]}" target="_blank">🔹 {it["Headline"]}</a>'
-                    f' <span class="ts">· {it["Time"]} EST</span></div>',
-                    unsafe_allow_html=True)
+                    f'<div class="compact-news"><a href="{it["Link"]}" target="_blank">'
+                    f'🔹 {it["Headline"]}</a> '
+                    f'<span class="ts">· {it["Time"]} EST</span></div>',
+                    unsafe_allow_html=True
+                )
     else:
         st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
 
@@ -116,4 +136,5 @@ with tab2:
 st.markdown("---")
 st.markdown(
     "📌 **10:00 AM EST check:** Daily S/R ✓ · Max 2 trades · DLL $500 / DTP $750 · SL>25pts → 1 MNQ",
-    unsafe_allow_html=True)
+    unsafe_allow_html=True
+)
