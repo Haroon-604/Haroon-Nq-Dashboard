@@ -37,7 +37,7 @@ if st.button("🔄 Refresh now"):
 
 # ============ FETCH MACRO ============
 dxy_h = yf.Ticker("DX-Y.NYB").history(period="1mo", interval="1d")
-vix_h = yf.Ticker("^VIX").history(period="1mo", interval="1d")
+vxn_h = yf.Ticker("^VXN").history(period="1mo", interval="1d") # CHANGED TO VXN
 tnx_h = yf.Ticker("^TNX").history(period="1mo", interval="1d")
 
 def last(df):
@@ -89,8 +89,8 @@ with tab1:
         st.metric("DXY", f"${last(dxy_h)}")
         candle_chart(dxy_h, "DXY")
     with c2:
-        st.metric("VIX", f"{last(vix_h)}")
-        candle_chart(vix_h, "VIX")
+        st.metric("VXN (Nasdaq Vol)", f"{last(vxn_h)}") # CHANGED TO VXN
+        candle_chart(vxn_h, "VXN")
     with c3:
         st.metric("10Y Yield", f"{last(tnx_h)}%")
         candle_chart(tnx_h, "US 10Y")
@@ -100,7 +100,7 @@ with tab2:
     soxx_h = yf.Ticker("SOXX").history(period="1d")
     st.markdown(
         f'<div class="macro-strip"><b>DXY</b> ${last(dxy_h)} &nbsp;·&nbsp; '
-        f'<b>VIX</b> {last(vix_h)} &nbsp;·&nbsp; <b>10Y</b> {last(tnx_h)}% &nbsp;·&nbsp; '
+        f'<b>VXN</b> {last(vxn_h)} &nbsp;·&nbsp; <b>10Y</b> {last(tnx_h)}% &nbsp;·&nbsp; '
         f'<b>SOXX</b> ${last(soxx_h)}</div>',
         unsafe_allow_html=True)
 
@@ -176,6 +176,55 @@ with tab2:
     else:
         st.warning("No fresh headlines in last 36h. Hit 🔄 Refresh.")
 
+# ---- TAB 3: INTERMARKET MONITOR (VXN & Correlation) ----
+with tab3:
+    st.markdown("### 🤖 Mean Reversion Intermarket Monitor")
+    st.caption("Pulls live VXN (Nasdaq Volatility) & calculates 20-day rolling correlation.")
+
+    # Fetch QQQ (NQ proxy) for correlation
+    nq_proxy = yf.Ticker("QQQ").history(period="3mo", interval="1d")
+
+    # Current levels
+    vxn_now = round(vxn_h['Close'].iloc[-1], 2) if not vxn_h.empty else 0
+    tnx_now = round(tnx_h['Close'].iloc[-1], 2) if not tnx_h.empty else 0
+    dxy_now = round(dxy_h['Close'].iloc[-1], 2) if not dxy_h.empty else 0
+
+    # 20-Day Rolling Correlation (QQQ vs VXN)
+    if not vxn_h.empty and not nq_proxy.empty:
+        combined = pd.DataFrame({'NQ': nq_proxy['Close'], 'VXN': vxn_h['Close']}).dropna()
+        corr_20d = round(combined['NQ'].rolling(20).corr(combined['VXN']).iloc[-1], 2)
+    else:
+        corr_20d = 0.00
+
+    col1, col2, col3, col4 = st.columns(4)
+    with col1: st.metric("VXN (Nasdaq Fear)", f"{vxn_now}")
+    with col2: st.metric("10Y Yield", f"{tnx_now}%")
+    with col3: st.metric("DXY", f"${dxy_now}")
+    with col4: st.metric("20D NQ/VXN Corr", f"{corr_20d}")
+
+    st.markdown("---")
+
+    # ---- VERDICT LOGIC ----
+    if vxn_now >= 30:
+        st.error(f"### 🚨 PANIC ZONE (VXN: {vxn_now})")
+        st.info("VXN is above 30. This is capitulation territory. **If NQ flushes into major demand, this is a high-probability LONG mean reversion setup.** Do not short here.")
+    elif vxn_now >= 25:
+        st.warning(f"### ⚠️ HIGH STRESS (VXN: {vxn_now})")
+        st.info("VXN is elevated. NQ swings will be violent. Reduce size to 1 MNQ. Only take A+ setups at clear Supply/Demand.")
+    elif vxn_now <= 15:
+        st.success(f"### ✅ COMPLACENCY (VXN: {vxn_now})")
+        st.info("VXN is very low. Market is grinding. Tight stops required. Watch out for sudden VXN spikes.")
+    else:
+        st.markdown(f"### 🟢 NORMAL CHOP (VXN: {vxn_now})")
+        st.info("Standard mean reversion rules apply. Follow your 20 MA / 200 MA pullback rules.")
+
+    st.markdown("---")
+    st.markdown("**🧠 How to use the Correlation:**")
+    if corr_20d < -0.5:
+        st.success(f"Correlation is **{corr_20d}**. VXN is a **RELIABLE** inverse signal right now. When VXN spikes, NQ drops. When VXN rolls over, buy NQ.")
+    else:
+        st.warning(f"Correlation is **{corr_20d}**. VXN and NQ are decoupled right now. **Do not blindly trust VXN for direction.** Rely on price action and your Daily S/R.")
+
 # ---- MORNING CHECKLIST (SIDE-BY-SIDE) ----
 st.markdown("---")
 st.markdown("### 📋 Morning Routine & Trading Rules")
@@ -224,54 +273,3 @@ with right_col:
     <div class="checklist-header">7. 📝 Post-Trade</div>
     <div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
     """, unsafe_allow_html=True)
-  # ---- TAB 3: INTERMARKET MONITOR (V2 with VXN & Correlation) ----
-with tab3:
-    st.markdown("### 🤖 Mean Reversion Intermarket Monitor")
-    st.caption("Pulls live VXN (Nasdaq Volatility) & calculates 20-day rolling correlation.")
-
-    # Fetch VXN and QQQ (NQ proxy) for correlation
-    vxn_h = yf.Ticker("^VXN").history(period="3mo", interval="1d")
-    nq_proxy = yf.Ticker("QQQ").history(period="3mo", interval="1d")
-
-    # Calculate current levels
-    vix_now = round(vix_h['Close'].iloc[-1], 2) if not vix_h.empty else 0
-    vxn_now = round(vxn_h['Close'].iloc[-1], 2) if not vxn_h.empty else 0
-    tnx_now = round(tnx_h['Close'].iloc[-1], 2) if not tnx_h.empty else 0
-    dxy_now = round(dxy_h['Close'].iloc[-1], 2) if not dxy_h.empty else 0
-
-    # 20-Day Rolling Correlation (QQQ vs VXN)
-    if not vxn_h.empty and not nq_proxy.empty:
-        combined = pd.DataFrame({'NQ': nq_proxy['Close'], 'VXN': vxn_h['Close']}).dropna()
-        corr_20d = round(combined['NQ'].rolling(20).corr(combined['VXN']).iloc[-1], 2)
-    else:
-        corr_20d = 0.00
-
-    col1, col2, col3, col4 = st.columns(4)
-    with col1: st.metric("VIX (S&P Fear)", f"{vix_now}")
-    with col2: st.metric("VXN (Nasdaq Fear)", f"{vxn_now}")
-    with col3: st.metric("10Y Yield", f"{tnx_now}%")
-    with col4: st.metric("20D NQ/VXN Corr", f"{corr_20d}")
-
-    st.markdown("---")
-
-    # ---- VERDICT LOGIC ----
-    # VXN Thresholds for Nasdaq Mean Reversion
-    if vxn_now >= 30:
-        st.error(f"### 🚨 PANIC ZONE (VXN: {vxn_now})")
-        st.info("VXN is above 30. This is capitulation territory. **If NQ flushes into major demand, this is a high-probability LONG mean reversion setup.** Do not short here.")
-    elif vxn_now >= 25:
-        st.warning(f"### ⚠️ HIGH STRESS (VXN: {vxn_now})")
-        st.info("VXN is elevated. NQ swings will be violent. Reduce size to 1 MNQ. Only take A+ setups at clear Supply/Demand.")
-    elif vxn_now <= 15:
-        st.success(f"### ✅ COMPLACENCY (VXN: {vxn_now})")
-        st.info("VXN is very low. Market is grinding. Tight stops required. Watch out for sudden VIX spikes.")
-    else:
-        st.markdown(f"### 🟢 NORMAL CHOP (VXN: {vxn_now})")
-        st.info("Standard mean reversion rules apply. Follow your 20 MA / 200 MA pullback rules.")
-
-    st.markdown("---")
-    st.markdown("**🧠 How to use the Correlation:**")
-    if corr_20d < -0.5:
-        st.success(f"Correlation is **{corr_20d}**. VXN is a **RELIABLE** inverse signal right now. When VXN spikes, NQ drops. When VXN rolls over, buy NQ.")
-    else:
-        st.warning(f"Correlation is **{corr_20d}**. VXN and NQ are decoupled right now. **Do not blindly trust VIX/VXN for direction.** Rely on price action and your Daily S/R.")
