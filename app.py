@@ -353,3 +353,41 @@ with right_col:
     <div class="checklist-header">7. 📝 Post-Trade</div>
     <div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
     """, unsafe_allow_html=True)
+# ================= VXN LIVE SOUND ALERT =================
+import yfinance as _yf
+
+def _vxn_beep():
+    import io, wave, struct, math
+    rate, buf = 22050, io.BytesIO()
+    w = wave.open(buf, "wb")
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+    def tone(freq, dur, vol=0.55):
+        n = int(rate * dur)
+        for i in range(n):
+            env = min(1.0, i / 220, (n - i) / 440)
+            w.writeframes(struct.pack("<h", int(vol * 32767 * env * math.sin(2 * math.pi * freq * i / rate))))
+    tone(880, 0.12); tone(1175, 0.25)
+    w.close()
+    return buf.getvalue()
+
+if "vxn_prev"  not in st.session_state: st.session_state.vxn_prev  = None
+if "vxn_armed" not in st.session_state: st.session_state.vxn_armed = False
+
+with st.sidebar:
+    if st.button("🔕 Arm VXN sound" if not st.session_state.vxn_armed
+                 else "🔔 VXN sound ON (click to mute)", key="vxn_arm"):
+        st.session_state.vxn_armed = not st.session_state.vxn_armed
+        if st.session_state.vxn_armed:
+            st.audio(_vxn_beep(), format="wav", autoplay=True)
+
+try:
+    _live = float(_yf.download("^VXN", period="1d", interval="1m", progress=False)["Close"].iloc[-1])
+except Exception:
+    _live = None
+
+if _live is not None:
+    if (st.session_state.vxn_armed and st.session_state.vxn_prev is not None
+            and _live > st.session_state.vxn_prev + 0.05):
+        st.audio(_vxn_beep(), format="wav", autoplay=True)
+    st.session_state.vxn_prev = _live
+# =======================================================
