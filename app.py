@@ -229,7 +229,36 @@ with tab3:
     with col2: st.metric("10Y Yield", f"{tnx_now}%", delta=get_delta(tnx_d))
     with col3: st.metric("DXY", f"${dxy_now}", delta=get_delta(dxy_d))
     with col4: st.metric("20D NQ/VXN Corr", f"{corr_20d}")
+# ================= VXN RISING ALERT =================
+def _vxn_beep():
+    import io, wave, struct, math
+    rate, buf = 22050, io.BytesIO()
+    w = wave.open(buf, "wb")
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+    def tone(freq, dur, vol=0.55):
+        n = int(rate * dur)
+        for i in range(n):
+            env = min(1.0, i / 220, (n - i) / 440)
+            w.writeframes(struct.pack("<h", int(vol * 32767 * env * math.sin(2 * math.pi * freq * i / rate))))
+    tone(880, 0.12); tone(1175, 0.25)   # rising "fear building" chirp
+    w.close()
+    return buf.getvalue()
 
+if "vxn_prev"  not in st.session_state: st.session_state.vxn_prev  = None
+if "vxn_armed" not in st.session_state: st.session_state.vxn_armed = False
+
+_btn = st.button("🔕 Arm VXN alert" if not st.session_state.vxn_armed
+                 else "🔔 VXN alert ON (click to mute)", key="vxn_arm")
+if _btn:
+    st.session_state.vxn_armed = not st.session_state.vxn_armed
+    if st.session_state.vxn_armed:
+        st.audio(_vxn_beep(), format="wav", autoplay=True)   # confirmation chirp
+
+if (st.session_state.vxn_armed and st.session_state.vxn_prev is not None
+        and float(vxn_now) > st.session_state.vxn_prev + 0.05):
+    st.audio(_vxn_beep(), format="wav", autoplay=True)        # VXN ticked UP
+st.session_state.vxn_prev = float(vxn_now)
+# ====================================================
     st.markdown("---")
     if vxn_now >= 30:
         st.error(f"### 🚨 PANIC ZONE (VXN: {vxn_now})")
