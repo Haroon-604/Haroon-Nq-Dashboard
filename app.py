@@ -229,36 +229,7 @@ with tab3:
     with col2: st.metric("10Y Yield", f"{tnx_now}%", delta=get_delta(tnx_d))
     with col3: st.metric("DXY", f"${dxy_now}", delta=get_delta(dxy_d))
     with col4: st.metric("20D NQ/VXN Corr", f"{corr_20d}")
-# ================= VXN RISING ALERT =================
-def _vxn_beep():
-    import io, wave, struct, math
-    rate, buf = 22050, io.BytesIO()
-    w = wave.open(buf, "wb")
-    w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
-    def tone(freq, dur, vol=0.55):
-        n = int(rate * dur)
-        for i in range(n):
-            env = min(1.0, i / 220, (n - i) / 440)
-            w.writeframes(struct.pack("<h", int(vol * 32767 * env * math.sin(2 * math.pi * freq * i / rate))))
-    tone(880, 0.12); tone(1175, 0.25)   # rising "fear building" chirp
-    w.close()
-    return buf.getvalue()
 
-if "vxn_prev"  not in st.session_state: st.session_state.vxn_prev  = None
-if "vxn_armed" not in st.session_state: st.session_state.vxn_armed = False
-
-_btn = st.button("🔕 Arm VXN alert" if not st.session_state.vxn_armed
-                 else "🔔 VXN alert ON (click to mute)", key="vxn_arm")
-if _btn:
-    st.session_state.vxn_armed = not st.session_state.vxn_armed
-    if st.session_state.vxn_armed:
-        st.audio(_vxn_beep(), format="wav", autoplay=True)   # confirmation chirp
-
-if (st.session_state.vxn_armed and st.session_state.vxn_prev is not None
-        and float(vxn_now) > st.session_state.vxn_prev + 0.05):
-    st.audio(_vxn_beep(), format="wav", autoplay=True)        # VXN ticked UP
-st.session_state.vxn_prev = float(vxn_now)
-# ====================================================
     st.markdown("---")
     if vxn_now >= 30:
         st.error(f"### 🚨 PANIC ZONE (VXN: {vxn_now})")
@@ -280,18 +251,17 @@ st.session_state.vxn_prev = float(vxn_now)
     else:
         st.warning(f"Correlation is **{corr_20d}**. VXN and NQ are decoupled. **Do not blindly trust VXN for direction.** Rely on price action.")
 
-# ---- TECH SECTOR IMPACT CHECK (NEW!) ----
+# ---- TECH SECTOR IMPACT CHECK ----
 st.markdown("---")
 st.markdown("### 🔍 Overnight & Morning Tech Impact")
 st.caption("Did news affect NVDA, AAPL, MSFT, TSM, or Chips overnight?")
 
 tech_col1, tech_col2 = st.columns(2)
-with tech_col1: 
+with tech_col1:
     st.metric("SOXX (Semiconductors)", f"${last(soxx_d)}", delta=get_delta(soxx_d))
-with tech_col2: 
+with tech_col2:
     st.metric("QQQ (Nasdaq 100)", f"${last(nq_d)}", delta=get_delta(nq_d))
 
-# Filter for high-impact tech news
 tech_keywords = ['nvda', 'amd', 'tsm', 'apple', 'microsoft', 'meta', 'google', 'amazon', 'ai', 'chip', 'semiconductor', 'earnings', 'tech']
 tech_news = [item for item in fresh if any(k in item["Headline"].lower() for k in tech_keywords)][:3]
 
@@ -299,13 +269,12 @@ if tech_news:
     st.markdown("**📰 Top 3 Breaking Tech Headlines:**")
     for item in tech_news:
         st.markdown(f'<div class="compact-news"><a href="{item["Link"]}" target="_blank">🔹 {item["Headline"]}</a> <span class="ts">· {item["Time"]} EST</span></div>', unsafe_allow_html=True)
-    
-    # Simple logic: if SOXX is down significantly, warn about longs
+
     soxx_delta = get_delta(soxx_d)
     if soxx_delta < -2.0:
-        st.error(f"⚠️ **Semiconductors are down {soxx_delta}% today.** Tech is under heavy pressure. Avoid Long mean reversion setups unless NQ is at major weekly demand.")
+        st.error(f"⚠️ **Semiconductors are down {soxx_delta} today.** Tech is under heavy pressure. Avoid Long mean reversion setups unless NQ is at major weekly demand.")
     elif soxx_delta > 2.0:
-        st.success(f"✅ **Semiconductors are up {soxx_delta}% today.** Tech is leading. Favor Long setups on pullbacks.")
+        st.success(f"✅ **Semiconductors are up {soxx_delta} today.** Tech is leading. Favor Long setups on pullbacks.")
     else:
         st.info("ℹ️ Semiconductors are flat. Trade standard NQ price action.")
 else:
@@ -353,9 +322,8 @@ with right_col:
     <div class="checklist-header">7. 📝 Post-Trade</div>
     <div class="checklist-item">📸 Take a chart screenshot and log entry, exit, and setup for your 30-trade performance tracker.</div>
     """, unsafe_allow_html=True)
-# ================= VXN LIVE SOUND ALERT =================
-import yfinance as _yf
 
+# ================= VXN LIVE SOUND ALERT =================
 def _vxn_beep():
     import io, wave, struct, math
     rate, buf = 22050, io.BytesIO()
@@ -381,7 +349,7 @@ with st.sidebar:
             st.audio(_vxn_beep(), format="wav", autoplay=True)
 
 try:
-    _live = float(_yf.download("^VXN", period="1d", interval="1m", progress=False)["Close"].iloc[-1])
+    _live = float(yf.download("^VXN", period="1d", interval="1m", progress=False)["Close"].iloc[-1])
 except Exception:
     _live = None
 
