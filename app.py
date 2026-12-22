@@ -1,20 +1,20 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v3.1 "LIVE WIRE"
+NQ COMMAND · Haroon — v3.2 "TRUE TAPE"
 Streamlit entry point: app.py
 
-Fixes the stale Tech News -2 desk: headlines are now REAL and refreshing.
-  * Server pulls Google News RSS (per mega-cap ticker + Nasdaq/semis wires,
-    last-48h window) and CNBC Technology RSS — no API keys, thread-pooled,
-    TTL-cached (180s), deduped by title, tickers merged.
-  * Sentiment / impact / NQ-point estimate are auto-tagged from headline
-    keywords (labelled as estimates in-app), newest-first by publish time.
-  * Items ride the same zero-height pump iframe into the persistent dashboard,
-    so the desk refreshes without reloading your sliders or saved headlines.
-  * Headlines are clickable (open original article), ages tick live, a
-    "Last 24h" filter is added, and saved IDs are stable title hashes.
-  * If every wire fails, the desk falls back to the clearly-labelled SIM
-    CONTEXT so it never shows a dead panel. Prices remain Yahoo delayed.
+v3.2 fixes the FAKE intermarket cards: GOLD/BTC/ES/CRUDE were hardcoded sim
+constants (GC 2748.2, BTC 97420) and the rho bars were typed-in numbers.
+  * Intermarket now polls Yahoo v8 for ES=F, GC=F (COMEX gold, same price as
+    MGC on TopstepX), CL=F and BTC-USD, alongside contract/^VXN/DXY/10Y.
+  * rho to NQ is COMPUTED: Pearson on ~60 daily returns (3mo window),
+    trade-date aligned (evening futures opens snap to the next trade date).
+  * The Intermarket card shows a LIVE / SIM badge; sim fallback values are
+    clearly labelled and rho is tagged 'rho60d' (real) vs 'rhosim' (scenario).
+  * Prices remain Yahoo delayed ~10-15m. True TopstepX live ticks would be a
+    separate upgrade (needs your TopstepX API key).
+  * News desk unchanged from v3.1: Google News + CNBC RSS, 180s cache,
+    keyword auto-tags labelled as estimates, saved headlines survive.
 """
 
 import email.utils
@@ -107,6 +107,51 @@ def _quote(sym: str):
     return r
 
 
+def _dkey(t: int) -> str:
+    """Trade-date key (ET). Evening futures opens (>=17:00 ET) belong to the
+    next trade date; this also snaps BTC's 00:00-UTC bars onto the same grid."""
+    lt = time.gmtime(t - 18000)
+    if lt.tm_hour >= 17:
+        return time.strftime("%Y-%m-%d", time.gmtime(t - 18000 + 86400))
+    return time.strftime("%Y-%m-%d", lt)
+
+
+def _im(sym: str):
+    """3mo daily quote + date->close map for real correlation math."""
+    r = _chart(sym, "1d", "3mo")
+    cs = r["candles"]
+    if len(cs) >= 2 and cs[-2]["c"]:
+        r["last"] = cs[-1]["c"]
+        r["chg"] = round((cs[-1]["c"] - cs[-2]["c"]) / cs[-2]["c"] * 100, 2)
+    else:
+        r["last"], r["chg"] = r["price"], 0.0
+    r["map"] = {_dkey(c["t"]): c["c"] for c in cs}
+    return r
+
+
+def _rho(a: dict, b: dict):
+    """Pearson correlation of daily returns over shared trade dates (~60d)."""
+    ks = sorted(set(a) & set(b))[-61:]
+    if len(ks) < 22:
+        return None
+    xa, xb = [], []
+    for i in range(1, len(ks)):
+        p0, p1, q0, q1 = a[ks[i - 1]], a[ks[i]], b[ks[i - 1]], b[ks[i]]
+        if p0 and q0:
+            xa.append((p1 - p0) / p0)
+            xb.append((q1 - q0) / q0)
+    n = len(xa)
+    if n < 20:
+        return None
+    ma, mb = sum(xa) / n, sum(xb) / n
+    va = sum((x - ma) ** 2 for x in xa)
+    vb = sum((x - mb) ** 2 for x in xb)
+    if va <= 0 or vb <= 0:
+        return None
+    cv = sum((xa[i] - ma) * (xb[i] - mb) for i in range(n))
+    return round(cv / (va * vb) ** 0.5, 2)
+
+
 def _tag(title: str):
     low = title.lower()
     b = sum(1 for w in BEAR_WORDS if w in low)
@@ -187,9 +232,13 @@ def build_payload(contract: str, poll: int):
     jobs = {
         "c5": lambda: _chart(contract, "5m", "5d"),
         "cD": lambda: _chart(contract, "1d", "6mo"),
-        "vxn": lambda: _quote("^VXN"),
-        "dxy": lambda: _quote("DX-Y.NYB"),
-        "y10": lambda: _quote("^TNX"),
+        "vxn": lambda: _im("^VXN"),
+        "dxy": lambda: _im("DX-Y.NYB"),
+        "y10": lambda: _im("^TNX"),
+        "es": lambda: _im("ES=F"),
+        "gc": lambda: _im("GC=F"),
+        "cl": lambda: _im("CL=F"),
+        "btc": lambda: _im("BTC-USD"),
     }
     for w in WATCH:
         jobs["w_" + w] = lambda w=w: _quote(w)
@@ -205,6 +254,20 @@ def build_payload(contract: str, poll: int):
     y = payload.get("y10", {})
     if y.get("ok") and y.get("last") and y["last"] > 20:
         y["last"] = round(y["last"] / 10.0, 3)
+    nq_map = {}
+    if payload.get("cD", {}).get("ok"):
+        nq_map = {_dkey(c["t"]): c["c"] for c in payload["cD"].get("candles", [])}
+    corr = {}
+    for k, lab in (("es", "ES"), ("vxn", "VXN"), ("dxy", "DXY"), ("y10", "10Y"),
+                   ("gc", "GC"), ("cl", "CL"), ("btc", "BTC")):
+        q = payload.get(k, {})
+        if isinstance(q, dict):
+            if q.get("ok") and nq_map:
+                r = _rho(nq_map, q.get("map", {}))
+                if r is not None:
+                    corr[lab] = r
+            q.pop("map", None)
+    payload["imcorr"] = corr
     payload["news"] = build_news()
     payload["errs"] = errs
     payload["ok"] = bool(payload.get("c5", {}).get("ok")
@@ -220,14 +283,14 @@ with st.container():
     if c3.button("⟳ Refresh feed + wire"):
         build_payload.clear()
         build_news.clear()
-    c4.caption("Prices: Yahoo delayed ~10–15m · Wire: Google News + CNBC RSS, 180s cache")
+    c4.caption("Prices: Yahoo delayed ~10–15m · NQ/VXN/DXY/10Y + ES/GC/CL/BTC live · ρ = 60d daily returns · Wire: RSS 180s")
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NQ COMMAND · Haroon — Live Wire</title>
+<title>NQ COMMAND · Haroon — True Tape</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -257,7 +320,7 @@ body{background:var(--bg0);color:var(--ink);font-family:var(--disp);font-size:15
   animation:drift 26s ease-in-out infinite alternate}
 @keyframes drift{from{transform:translate(-2%,-1%) rotate(0deg)}to{transform:translate(2%,2%) rotate(3deg)}}
 .grain{position:fixed;inset:0;z-index:-1;opacity:.05;pointer-events:none;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E")}
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E")}
 .topbar{position:fixed;top:0;left:0;right:0;z-index:50;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
   padding:10px 20px;background:rgba(8,12,22,.86);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
 .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:.4px}
@@ -344,7 +407,7 @@ body{background:var(--bg0);color:var(--ink);font-family:var(--disp);font-size:15
 select,input[type=number]{font-family:var(--mono);font-size:13px;color:var(--ink);background:var(--bg1);border:1px solid var(--line2);border-radius:8px;padding:8px 10px;width:100%}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:4px;background:linear-gradient(90deg,var(--bull),var(--amber) 45%,var(--bear) 70%,var(--mag));outline:none;cursor:pointer}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--ink);border:3px solid var(--cyan);box-shadow:0 0 10px rgba(57,198,255,.6);cursor:grab}
-input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--ink);border:3px solid var(--cyan);cursor:grab}
+input[type=range]::-moz-range-thumb{width:16px;height:16px;border:3px solid var(--cyan);cursor:grab}
 .toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line)}
 .toggle:last-child{border-bottom:none}
 .toggle span{font-size:13px;color:var(--ink)}
@@ -473,7 +536,7 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
   <div class="logo">
     <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-    NQ&nbsp;COMMAND <small>/ HAROON · v3.1 LIVE-WIRE</small>
+    NQ&nbsp;COMMAND <small>/ HAROON · v3.2 TRUE-TAPE</small>
   </div>
   <span class="pill" id="sessionPill">—</span>
   <span class="clock" id="clock">—</span>
@@ -602,7 +665,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
 
       <section id="tab-inter" hidden>
         <div class="card d1">
-          <h3><span class="dot"></span> Cross-Asset Correlation to NQ</h3>
+          <h3><span class="dot"></span> Cross-Asset Correlation to NQ <span class="wirestat sim" id="imStat">…</span></h3>
           <div class="imgrid" id="imGrid"></div>
           <div class="regime" id="regime"></div>
         </div>
@@ -613,10 +676,10 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       <div class="card d1">
         <h3><span class="dot" style="background:var(--bull);box-shadow:0 0 8px var(--bull)"></span> Data Pipeline · how it is live</h3>
         <div class="pipe">
-          <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key) for contract, ^VXN, DXY, 10Y, 8 mega-caps. CME delayed ~10–15 min.</span></div>
+          <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F (COMEX gold — same price as MGC), CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. Intermarket ρ = Pearson on ~60 daily returns.</span></div>
           <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h window) and CNBC Tech RSS, deduped, 180s cache. Sentiment/impact auto-tagged from keywords — verify before trading.</span></div>
           <div class="st"><span class="n">3</span><span><b>Pump.</b> A 0-px fragment posts both into this iframe every poll; your sliders and saved headlines survive.</span></div>
-          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → labelled SIM CONTEXT. Prices down → labelled SIM TAPE. Never a dead panel.</span></div>
+          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → labelled SIM CONTEXT. Prices down → labelled SIM TAPE. Never a dead panel — and never an unlabelled fake price.</span></div>
         </div>
         <div class="feedlines" id="feedLines"></div>
         <div class="toggle" style="margin-top:8px"><span>Use live feed when available</span><label class="sw"><input type="checkbox" id="feedT" checked><i></i></label></div>
@@ -685,7 +748,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       </div>
     </aside>
   </div>
-  <footer>PRICES: YAHOO DELAYED ~10–15M · WIRE: GOOGLE NEWS + CNBC RSS (180s) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
+  <footer>PRICES: YAHOO DELAYED ~10–15M (NQ · VXN · DXY · 10Y · ES · GC · CL · BTC) · ρ = 60D DAILY RETURNS · WIRE: GOOGLE NEWS + CNBC RSS (180s) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
 </div>
 <div class="toasts" id="toasts"></div>
 
@@ -709,12 +772,12 @@ function persist(){try{localStorage.setItem(LS,JSON.stringify({S:S,saved:saved})
 let seedSalt=0,lastTier=null,audio=null,undoSnap=null;
 let techF='all',techQ='',techTk=null,techSort='new',techSrc='all',lastTechSc=null;
 let liveStore={},lastLivePrice=null,tickFlash=0;
-let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},errs:[],levels:null,news:[],newsTs:0,newsErrs:[]};
+let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},im:{},corr:{},errs:[],levels:null,news:[],newsTs:0,newsErrs:[]};
 
 const NDXW={NVDA:8.4,AAPL:8.8,MSFT:7.9,AMZN:5.2,GOOGL:5.0,META:4.6,TSLA:3.1,AVGO:3.4};
 
 const SC={
- today:{label:'DEC 22 · DATA MISS',vxn:24.32,vxnD:7.14,dxy:106.01,dxyD:-0.15,y10:5.01,y10D:-0.01,
+ today:{label:'DEC 22 · DATA MISS',vxn:24.32,vxnD:7.14,dxy:106.01,dxyD:-.15,y10:5.01,y10D:-.01,
   nq:27862,gap:[27800,28180],low:27710,supply:28040,vol5:26,
   k5:[[0,28050],[.15,28180],[.3,28160],[.42,27980],[.5,27800],[.58,27710],[.66,27873],[.74,27840],[.82,27745],[.9,27790],[1,27862]],
   kD:[[0,26200],[.5,27400],[.8,28300],[.93,28180],[1,27862]],volD:170,
@@ -810,6 +873,9 @@ function onFeed(p){if(!p)return;
  if(p.y10&&p.y10.ok)FEED.macro.y10=p.y10.last,FEED.macro.y10D=(p.y10.chg||0)/100;
  FEED.watch={};
  Object.keys(NDXW).forEach(w=>{const q=p['w_'+w];if(q&&q.ok)FEED.watch[w]=[q.last,q.chg]});
+ FEED.im={};FEED.corr=p.imcorr||{};
+ [['es','ES'],['gc','GC'],['cl','CL'],['btc','BTC']].forEach(pr=>{const q=p[pr[0]];
+  if(q&&q.ok&&q.last!=null){FEED.im[pr[1]]=q.last;FEED.im[pr[1]+'d']=q.chg||0}});
  if(p.news){FEED.news=p.news.ok?p.news.items:[];FEED.newsTs=p.news.ts||0;FEED.newsErrs=p.news.errs||[];}
  FEED.ok=!!(S.useFeed&&FEED.c5.length>10&&FEED.price);
  FEED.levels=computeLevels();
@@ -825,7 +891,7 @@ function activeSC(){const b=SC[S.scenario];if(!effLive())return b;
   vxnD:FEED.macro.vxnD!=null?FEED.macro.vxnD:b.vxnD,dxy:FEED.macro.dxy!=null?FEED.macro.dxy:b.dxy,
   dxyD:FEED.macro.dxyD!=null?FEED.macro.dxyD:b.dxyD,y10:FEED.macro.y10!=null?FEED.macro.y10:b.y10,
   y10D:FEED.macro.y10D!=null?FEED.macro.y10D:b.y10D,gap:L.gap,low:L.low,supply:L.supply,
-  watch:Object.fromEntries(w)})}
+  watch:Object.fromEntries(w),im:Object.assign({},b.im,FEED.im||{}),corr:Object.assign({},b.corr,FEED.corr||{})})}
 function ageStr(ts){const s=Math.max(0,Date.now()/1000-ts);
  if(s<60)return Math.floor(s)+'s';if(s<3600)return Math.floor(s/60)+'m';
  if(s<86400)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d'}
@@ -836,6 +902,8 @@ function renderFeedLines(){const el=$('#feedLines');const live=effLive();
  h+='<span class="'+(FEED.macro.vxn!=null?'ok':'bad')+'">^VXN '+(FEED.macro.vxn!=null?fmt(FEED.macro.vxn,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.dxy!=null?'ok':'bad')+'">DXY '+(FEED.macro.dxy!=null?fmt(FEED.macro.dxy,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.y10!=null?'ok':'bad')+'">10Y '+(FEED.macro.y10!=null?fmt(FEED.macro.y10,2)+'%':'—')+'</span>';
+ h+='<span class="'+(FEED.im.GC!=null?'ok':'bad')+'">GC '+(FEED.im.GC!=null?fmt(FEED.im.GC,1):'—')+'</span>';
+ h+='<span class="'+(FEED.im.BTC!=null?'ok':'bad')+'">BTC '+(FEED.im.BTC!=null?fmt(FEED.im.BTC,0):'—')+'</span>';
  h+='<span class="'+(Object.keys(FEED.watch).length===8?'ok':'bad')+'">watch '+Object.keys(FEED.watch).length+'/8</span>';
  if(FEED.errs.length)h+='<span class="bad">price errs: '+esc(FEED.errs.join(', '))+'</span>';
  if(FEED.newsErrs.length)h+='<span class="bad">wire errs: '+esc(FEED.newsErrs.join(' | '))+'</span>';
@@ -1075,13 +1143,19 @@ function renderNews(){const sc=activeSC();
  items=items.filter(n=>(newsF==='all'||n.imp===newsF||n.tag===newsF)&&n.txt.toLowerCase().includes(newsQ));
  $('#newsList').innerHTML=items.length?items.map((n,i)=>'<div class="news" style="animation-delay:'+(i*.04)+'s"><span class="t">'+esc(n.t)+'</span><div class="txt">'+esc(n.txt)+'<small>'+esc(n.tag)+' · '+esc(n.sub)+'</small></div><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span></div>').join(''):'<div class="news"><span class="t">—</span><div class="txt">No items match this filter.</div><span class="imp low">EMPTY</span></div>';
 }
-function renderInter(){const sc=activeSC();
- const rows=[['NQ',sc.nq,(sc.nq-sc.gap[1])/sc.gap[1]*100,1],['ES',sc.im.ES,sc.im.ESd,sc.corr.ES],
-  ['VXN',sc.vxn,sc.vxnD,sc.corr.VXN],['DXY',sc.dxy,sc.dxyD,sc.corr.DXY],['10Y',sc.y10,sc.y10D*100,sc.corr['10Y']],
-  ['GOLD',sc.im.GC,sc.im.GCd,sc.corr.GC],['CRUDE',sc.im.CL,sc.im.CLd,sc.corr.CL],['BTC',sc.im.BTC,sc.im.BTCd,sc.corr.BTC]];
+function renderInter(){const sc=activeSC();const live=effLive();
+ const prev=(FEED.levels?FEED.levels.prev:sc.gap[1])||1;
+ const rows=[['NQ',sc.nq,(sc.nq-prev)/prev*100,1,null],['ES',sc.im.ES,sc.im.ESd,sc.corr.ES,'ES'],
+  ['VXN',sc.vxn,sc.vxnD,sc.corr.VXN,'VXN'],['DXY',sc.dxy,sc.dxyD,sc.corr.DXY,'DXY'],
+  ['10Y',sc.y10,sc.y10D*100,sc.corr['10Y'],'10Y'],['GOLD',sc.im.GC,sc.im.GCd,sc.corr.GC,'GC'],
+  ['CRUDE',sc.im.CL,sc.im.CLd,sc.corr.CL,'CL'],['BTC',sc.im.BTC,sc.im.BTCd,sc.corr.BTC,'BTC']];
+ const st=$('#imStat');if(st){st.className='wirestat'+(live?'':' sim');
+  st.textContent=live?'LIVE · YAHOO DELAYED ~10–15M · ρ = 60D DAILY RETURNS':'SIM CONTEXT · STATIC SCENARIO NUMBERS';}
  $('#imGrid').innerHTML=rows.map(r=>{const c=r[3],col=c>=0?'var(--bull)':'var(--bear)';
-  return '<div class="im"><div class="sym">'+r[0]+'</div><div class="val '+(r[2]>=0?'up':'dn')+'">'+fmt(r[1],r[0]==='BTC'?0:2)+'</div><div class="chg '+(r[2]>=0?'up':'dn')+'" style="font-family:var(--mono);font-size:11px">'+(r[2]>=0?'+':'')+fmt(r[2],2)+'%</div><div class="corr"><div class="bar"><i style="width:'+Math.abs(c)*100+'%;background:'+col+'"></i></div><small>ρ to NQ '+(c>=0?'+':'')+c.toFixed(2)+'</small></div></div>'}).join('');
- $('#regime').innerHTML=sc.regime;
+  const real=live&&r[4]&&FEED.corr&&FEED.corr[r[4]]!=null;
+  const lbl=r[4]==null?'ρ ':(real?'ρ60d ':'ρsim ');
+  return '<div class="im"><div class="sym">'+r[0]+'</div><div class="val '+(r[2]>=0?'up':'dn')+'">'+fmt(r[1],r[0]==='BTC'?0:2)+'</div><div class="chg '+(r[2]>=0?'up':'dn')+'" style="font-family:var(--mono);font-size:11px">'+(r[2]>=0?'+':'')+fmt(r[2],2)+'%</div><div class="corr"><div class="bar"><i style="width:'+Math.abs(c)*100+'%;background:'+col+'"></i></div><small>'+lbl+(c>=0?'+':'')+c.toFixed(2)+' to NQ</small></div></div>'}).join('');
+ $('#regime').innerHTML=(live?'<span style="font-family:var(--mono);font-size:10px;color:var(--dim)">STATIC SCENARIO CONTEXT (not a live read):</span><br>':'')+sc.regime;
 }
 function calcPts(it){const sc=activeSC();
  const sign=it.sent==='bull'?1:it.sent==='bear'?-1:0;
