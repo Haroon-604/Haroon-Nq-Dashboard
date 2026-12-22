@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v2.3 "Tech News Restored"
+NQ COMMAND · Haroon — v2.4 "Live Tape"
 Streamlit entry point: app.py
 
-Restores the tech-sector headline feed inside Live News (TECH tag + filter)
-and adds the requested dedicated tab: "Tech News -2" — a full tech desk with
-mega-cap watchlist, NDX weight/contribution math, source + ticker + sentiment
-filters, search, sort, saved headlines with undo, and per-scenario feeds.
-
-Carries forward all v2.2 fixes: gauge semicircle geometry, fixed-height
-sparklines, iframe-safe exports, tier ladder, and the tiered fear engine.
+Adds a real streaming engine to the NQ/MNQ chart: a forming candle ticks
+live (OHLC + volume), bars seal on a per-timeframe clock, the last-price
+line/tag flashes per tick, macro tiles + VXN gauge drift with the tape,
+and the fear engine re-tiers when live VXN crosses a threshold.
+Controls: live toggle, tick speed, tape volatility, force-seal, step,
+reset-live (with undo), VWAP overlay. All prior features carried forward.
 """
 
 import streamlit as st
@@ -43,7 +42,7 @@ HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NQ COMMAND · Haroon — Tech News Restored</title>
+<title>NQ COMMAND · Haroon — Live Tape</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -144,6 +143,14 @@ body{background:var(--bg0);color:var(--ink);font-family:var(--disp);font-size:15
 .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
 .tip{position:absolute;pointer-events:none;background:rgba(8,12,22,.94);border:1px solid var(--line2);border-radius:8px;
   padding:8px 10px;font-family:var(--mono);font-size:11px;color:var(--ink);display:none;z-index:5;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+.livebadge{font-family:var(--mono);font-size:10px;padding:3px 9px;border-radius:6px;border:1px solid var(--bull);color:var(--bull);
+  display:inline-flex;align-items:center;gap:6px;margin-left:10px}
+.livebadge i{width:6px;height:6px;border-radius:50%;background:var(--bull);animation:blink 1s infinite}
+.livebadge.paused{border-color:var(--amber);color:var(--amber)}
+.livebadge.paused i{background:var(--amber);animation:none}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
+.cd{font-family:var(--mono);font-size:11px;color:var(--mut);margin-left:auto}
+.cd b{color:var(--cyan)}
 .gaugebox{display:flex;flex-direction:column;align-items:center}
 #needle{transition:transform .9s cubic-bezier(.2,.8,.2,1);transform-box:view-box;transform-origin:110px 110px}
 .gval{font-family:var(--mono);font-size:30px;font-weight:600;text-align:center}
@@ -219,7 +226,6 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
 .regime{margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(57,198,255,.3);
   background:linear-gradient(120deg,rgba(57,198,255,.08),rgba(228,85,247,.08));font-size:14px}
 .regime b{color:var(--cyan)}
-/* ---- tech desk ---- */
 .watch{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;margin-bottom:14px}
 .wchip{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 8px;cursor:pointer;text-align:center;transition:all .15s}
 .wchip:hover{border-color:var(--cyan);transform:translateY(-1px)}
@@ -286,12 +292,14 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
   <div class="logo">
     <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-    NQ&nbsp;COMMAND <small>/ HAROON · v2.3 TECH-RESTORED</small>
+    NQ&nbsp;COMMAND <small>/ HAROON · v2.4 LIVE-TAPE</small>
   </div>
   <span class="pill" id="sessionPill">—</span>
   <span class="clock" id="clock">10:20:00 EST</span>
+  <span class="pill live" id="livePill"><i style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;animation:blink 1s infinite"></i>LIVE</span>
   <span class="pill" id="autoPill">auto 15:00</span>
   <div class="spacer"></div>
+  <button class="btn icon" id="pauseBtn" title="Pause / resume the live tape">⏸</button>
   <button class="btn icon" id="soundBtn" title="Mute all sounds">🔊</button>
   <button class="btn primary" id="refreshBtn">⟳ Refresh now</button>
 </header>
@@ -311,7 +319,10 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
       <section id="tab-macro">
         <div class="tiles" id="tiles"></div>
         <div class="card d2">
-          <h3><span class="dot"></span> NQ / MNQ · <span id="tfLabel">5m</span> <span style="margin-left:auto;font-family:var(--mono);font-size:11px" id="lastTag"></span></h3>
+          <h3><span class="dot"></span> NQ / MNQ · <span id="tfLabel">5m</span>
+            <span class="livebadge" id="liveBadge"><i></i>LIVE</span>
+            <span class="cd" id="barCd">next bar <b>—</b></span>
+            <span style="font-family:var(--mono);font-size:11px" id="lastTag"></span></h3>
           <div class="chartwrap" id="chartWrap">
             <canvas id="nqChart"></canvas>
             <div class="tip" id="tip"></div>
@@ -319,6 +330,7 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
           <div class="legend">
             <span><i style="background:#e9edf6"></i>20 MA</span>
             <span><i style="background:#ff5470"></i>200 MA</span>
+            <span><i style="background:#f5d76e"></i>VWAP</span>
             <span><i style="background:rgba(228,85,247,.5)"></i>Gap zone</span>
             <span><i style="background:#39c6ff"></i>Gap floor / open</span>
             <span><i style="background:#3ddc84"></i>Session low</span>
@@ -421,6 +433,25 @@ tier = <span class="hl">3</span> capitulation <span class="good">// VXN≥ext OR
 
     <aside class="rail">
       <div class="card d1">
+        <h3><span class="dot" style="background:var(--bull);box-shadow:0 0 8px var(--bull)"></span> Live Tape</h3>
+        <div class="toggle"><span>Stream NQ / MNQ</span><label class="sw"><input type="checkbox" id="liveT" checked><i></i></label></div>
+        <div class="ctl"><label>Tick speed <output id="spdOut">1.0×</output></label>
+          <input type="range" id="spdR" min="0.5" max="4" step="0.5" value="1"></div>
+        <div class="ctl"><label>Tape volatility <output id="tvolOut">1.0×</output></label>
+          <input type="range" id="tvolR" min="0.3" max="3" step="0.1" value="1"></div>
+        <div class="mlabel"><span>Bar seals in</span><span id="sealIn">—</span></div>
+        <div class="meter dtp"><i id="sealBar"></i></div>
+        <div class="mlabel"><span>Bars sealed this session</span><span id="sealCt">0</span></div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn" id="sealBtn">⏭ Seal bar</button>
+          <button class="btn" id="stepBtn">＋1 tick</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn" id="resetLiveBtn">↺ Reset live</button>
+        </div>
+      </div>
+
+      <div class="card d1">
         <h3><span class="dot" style="background:var(--mag);box-shadow:0 0 8px var(--mag)"></span> Market Scenario</h3>
         <div class="scen" id="scenBtns"></div>
       </div>
@@ -450,6 +481,7 @@ tier = <span class="hl">3</span> capitulation <span class="good">// VXN≥ext OR
         <div class="toggle"><span>Candles / line</span><label class="sw"><input type="checkbox" id="styleT" checked><i></i></label></div>
         <div class="toggle"><span>20 MA</span><label class="sw"><input type="checkbox" id="ma20T" checked><i></i></label></div>
         <div class="toggle"><span>200 MA</span><label class="sw"><input type="checkbox" id="ma200T" checked><i></i></label></div>
+        <div class="toggle"><span>VWAP</span><label class="sw"><input type="checkbox" id="vwapT" checked><i></i></label></div>
         <div class="toggle"><span>Gap zone &amp; levels</span><label class="sw"><input type="checkbox" id="guidesT" checked><i></i></label></div>
       </div>
 
@@ -494,10 +526,12 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const fmt=(n,d)=>n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 
 const DEF={scenario:'today',tf:'5m',mode:'fixed',spike:5,extreme:30,simMin:620,guard:true,meanRev:true,
-  candles:true,ma20:true,ma200:true,guides:true,stop:25,ct:1,pnl:0,bullets:[false,false],sound:true};
+  candles:true,ma20:true,ma200:true,vwap:true,guides:true,stop:25,ct:1,pnl:0,bullets:[false,false],sound:true,
+  live:true,speed:1,tvol:1};
 let S=Object.assign({},DEF,{bullets:[false,false]});
 let seedSalt=0, autoLeft=900, lastTier=null, audio=null, undoSnap=null;
 let saved={}, techF='all', techQ='', techTk=null, techSort='new', techSrc='all', lastTechSc=null;
+let liveStore={}, macro=null, lastLivePrice=null, tickFlash=0;
 
 const NDXW={NVDA:8.4,AAPL:8.8,MSFT:7.9,AMZN:5.2,GOOGL:5.0,META:4.6,TSLA:3.1,AVGO:3.4};
 
@@ -597,20 +631,65 @@ function genCandles(k,n,vol,seed){const r=mulberry(seed);const out=[];let prev=p
 function agg(c,f){const out=[];for(let i=0;i<c.length;i+=f){const g=c.slice(i,i+f);if(!g.length)break;
  out.push({o:g[0].o,h:Math.max(...g.map(x=>x.h)),l:Math.min(...g.map(x=>x.l)),c:g[g.length-1].c,v:g.reduce((s,x)=>s+x.v,0)})}return out}
 function ma(c,p){const out=new Array(c.length).fill(null);let s=0;for(let i=0;i<c.length;i++){s+=c[i].c;if(i>=p)s-=c[i-p].c;if(i>=p-1)out[i]=s/p}return out}
+function vwapArr(c){const out=[];let pv=0,vv=0;for(let i=0;i<c.length;i++){const tp=(c[i].h+c[i].l+c[i].c)/3;pv+=tp*c[i].v;vv+=c[i].v;out.push(vv?pv/vv:null)}return out}
 function genLine(end,dPct,n,seed){const r=mulberry(seed);const start=end/(1+dPct/100);const out=[];let p=start;
  for(let i=0;i<n;i++){const t=i/(n-1);p=start+(end-start)*t+(r()-.5)*Math.abs(end-start||end*.01)*.35;out.push(p)}out[n-1]=end;return out}
 
+/* ---------- live tape engine ---------- */
+function liveKey(){return S.scenario+'|'+S.tf+'|'+seedSalt}
+function barSec(){return S.tf==='5m'?12:S.tf==='15m'?20:S.tf==='1h'?30:45}
+function getLive(){const k=liveKey();if(!liveStore[k]){const sc=SC[S.scenario];
+  liveStore[k]={c:[],f:{o:sc.nq,h:sc.nq,l:sc.nq,c:sc.nq,v:140},el:0,seals:0}}
+ return liveStore[k]}
+function initMacro(){const sc=SC[S.scenario];macro={vxn:sc.vxn,vxnD:sc.vxnD,dxy:sc.dxy,dxyD:sc.dxyD,y10:sc.y10,y10D:sc.y10D}}
+function liveVals(){const sc=SC[S.scenario];return macro||{vxn:sc.vxn,vxnD:sc.vxnD,dxy:sc.dxy,dxyD:sc.dxyD,y10:sc.y10,y10D:sc.y10D}}
+function sealBar(L){L.c.push({o:L.f.o,h:L.f.h,l:L.f.l,c:L.f.c,v:Math.round(L.f.v)});
+ if(L.c.length>600)L.c.shift();
+ L.f={o:L.f.c,h:L.f.c,l:L.f.c,c:L.f.c,v:90};L.el=0;L.seals++}
+function doTick(dt){const L=getLive(),sc=SC[S.scenario];
+ const vol=sc.vol5*S.tvol;
+ const drift=(Math.random()-.5)*vol*.22*dt + (sc.nq-L.f.c)*.004*dt;
+ L.f.c=clamp(L.f.c+drift,sc.nq-vol*7,sc.nq+vol*7);
+ L.f.h=Math.max(L.f.h,L.f.c);L.f.l=Math.min(L.f.l,L.f.c);L.f.v+=Math.random()*55*dt;
+ L.el+=dt;
+ if(L.el>=barSec())sealBar(L);
+ if(macro){
+  macro.vxn=clamp(macro.vxn+(Math.random()-.5)*.06*dt,8,40);
+  macro.vxnD=clamp(macro.vxnD+(Math.random()-.5)*.05*dt,-20,25);
+  macro.dxy=clamp(macro.dxy+(Math.random()-.5)*.012*dt,95,115);
+  macro.dxyD=clamp(macro.dxyD+(Math.random()-.5)*.006*dt,-3,3);
+  macro.y10=clamp(macro.y10+(Math.random()-.5)*.0025*dt,3,7);
+  macro.y10D=clamp(macro.y10D+(Math.random()-.5)*.0012*dt,-.5,.5);
+ }
+}
+function tickUI(){const L=getLive();const rem=Math.max(0,barSec()-L.el);
+ $('#sealIn').textContent=rem.toFixed(1)+'s';
+ $('#sealBar').style.width=(L.el/barSec()*100)+'%';
+ $('#sealCt').textContent=L.seals;
+ $('#barCd').innerHTML='next bar <b>'+rem.toFixed(0)+'s</b>';
+ const price=L.f.c;
+ if(lastLivePrice!==null&&price!==lastLivePrice)tickFlash=price>lastLivePrice?1:-1;
+ lastLivePrice=price;
+ drawMain();renderTiles();
+ const t=engine().tier+(S.mode==='legacy'?9:0);
+ if(t!==lastTier)renderVerdict();
+}
+
 let cache={};
-function series(){const key=S.scenario+'|'+S.tf+'|'+seedSalt;if(cache[key])return cache[key];
+function baseSeries(){const key=S.scenario+'|'+S.tf+'|'+seedSalt;if(cache[key])return cache[key];
  const sc=SC[S.scenario];let full,tfMin;
  if(S.tf==='D'){full=genCandles(sc.kD,260,sc.volD,7+seedSalt);tfMin=1440}
  else{const b=genCandles(sc.k5,320,sc.vol5,13+seedSalt);const f=S.tf==='5m'?1:S.tf==='15m'?3:12;full=agg(b,f);tfMin=5*f}
- full[full.length-1].c=sc.nq;const m20=ma(full,20),m200=ma(full,200);
- const N=S.tf==='D'?130:S.tf==='1h'?full.length:150;const st=Math.max(0,full.length-N);
- const out={c:full.slice(st),m20:m20.slice(st),m200:m200.slice(st),tfMin};cache[key]=out;return out}
+ full[full.length-1].c=sc.nq;cache[key]={full,tfMin};return cache[key]}
+function series(){const bs=baseSeries();const L=liveStore[liveKey()];
+ let full=bs.full;
+ if(L&&(L.c.length||L.f))full=full.concat(L.c,[L.f]);
+ const m20=ma(full,20),m200=ma(full,200),vw=vwapArr(full);
+ const N=S.tf==='D'?130:S.tf==='1h'?Math.min(150,full.length):150;const st=Math.max(0,full.length-N);
+ return{c:full.slice(st),m20:m20.slice(st),m200:m200.slice(st),vw:vw.slice(st),tfMin:bs.tfMin}}
 
-function engine(){const sc=SC[S.scenario],v=sc.vxn,d=sc.vxnD;
- const squeeze=sc.y10D<0&&sc.dxyD<0;
+function engine(){const sc=SC[S.scenario],lv=liveVals(),v=lv.vxn,d=lv.vxnD;
+ const squeeze=lv.y10D<0&&lv.dxyD<0;
  const nearLow=sc.nq<sc.low+(sc.gap[0]-sc.low)*.3;
  let tier=0;
  if(v>=S.extreme||d>=S.spike*2.4)tier=3;
@@ -724,22 +803,34 @@ function drawMain(){const cv=$('#nqChart');const{ctx,w,h}=sizeCanvas(cv);const s
  const drawMA=(arr,col)=>{ctx.strokeStyle=col;ctx.lineWidth=1.6;ctx.beginPath();let st=false;
   arr.forEach((p,i)=>{if(p==null)return;st?ctx.lineTo(X(i),Y(p)):ctx.moveTo(X(i),Y(p));st=true});ctx.stroke();ctx.lineWidth=1};
  if(S.ma20)drawMA(sr.m20,'#e9edf6');if(S.ma200)drawMA(sr.m200,'#ff5470');
+ if(S.vwap)drawMA(sr.vw,'#f5d76e');
+ // forming candle glow
+ const L=liveStore[liveKey()];
+ if(L&&S.live){const i=N-1,x=c[i],up=x.c>=x.o,col=up?'#3ddc84':'#ff5470';
+  ctx.save();ctx.shadowColor=col;ctx.shadowBlur=14;ctx.strokeStyle=col;ctx.lineWidth=1.4;
+  ctx.strokeRect(X(i)-Math.max(2,plotW/N*.4),Y(Math.max(x.o,x.c))-1,Math.max(4,plotW/N*.8),Math.max(2,Math.abs(Y(x.o)-Y(x.c)))+2);
+  ctx.restore();}
  ctx.fillStyle='#5b6b8c';
  for(let i=0;i<N;i+=Math.ceil(N/6)){let lbl;
   if(S.tf==='D'){const d=new Date(2026,11,22);d.setDate(d.getDate()-(N-1-i));lbl=d.toLocaleDateString('en-US',{month:'short',day:'numeric'})}
   else{let m=(S.simMin-(N-1-i)*sr.tfMin)%1440;if(m<0)m+=1440;lbl=fmtTime(m)}
   ctx.fillText(lbl,X(i)-14,h-6)}
  const last=c[N-1],up=last.c>=last.o,ly=Y(last.c);
+ // last price line
+ ctx.strokeStyle=up?'rgba(61,220,132,.5)':'rgba(255,84,112,.5)';ctx.setLineDash([2,4]);
+ ctx.beginPath();ctx.moveTo(8,ly);ctx.lineTo(w-padR,ly);ctx.stroke();ctx.setLineDash([]);
  ctx.fillStyle=up?'#3ddc84':'#ff5470';ctx.fillRect(w-padR+2,ly-9,padR-4,18);
+ if(tickFlash){ctx.fillStyle=tickFlash>0?'rgba(255,255,255,.35)':'rgba(0,0,0,.35)';ctx.fillRect(w-padR+2,ly-9,padR-4,18);tickFlash=0}
  ctx.fillStyle='#05070d';ctx.font='600 10px IBM Plex Mono';ctx.fillText(fmt(last.c,2),w-padR+6,ly+4);
  ctx.beginPath();ctx.arc(X(N-1),ly,3,0,7);ctx.fillStyle=up?'#3ddc84':'#ff5470';ctx.shadowColor=ctx.fillStyle;ctx.shadowBlur=10;ctx.fill();ctx.shadowBlur=0;
+ $('#lastTag').textContent='LAST '+fmt(last.c,2)+' · '+(up?'▲':'▼');$('#lastTag').style.color=up?'var(--bull)':'var(--bear)';
  const tip=$('#tip');
  if(mouse&&mouse.x<w-padR&&mouse.y<h-padB){const i=clamp(Math.floor((mouse.x-8)/plotW*N),0,N-1),x=c[i];
   ctx.strokeStyle='rgba(143,160,189,.4)';ctx.setLineDash([4,4]);
   ctx.beginPath();ctx.moveTo(X(i),padT);ctx.lineTo(X(i),h-padB);ctx.stroke();
   ctx.beginPath();ctx.moveTo(8,mouse.y);ctx.lineTo(w-padR,mouse.y);ctx.stroke();ctx.setLineDash([]);
   const p=mn+(mx-mn)*(1-(mouse.y-padT)/plotH);
-  tip.style.display='block';tip.innerHTML='O '+fmt(x.o,2)+' H '+fmt(x.h,2)+'<br>L '+fmt(x.l,2)+' C '+fmt(x.c,2)+'<br>V '+x.v+' · '+fmt(p,0);
+  tip.style.display='block';tip.innerHTML='O '+fmt(x.o,2)+' H '+fmt(x.h,2)+'<br>L '+fmt(x.l,2)+' C '+fmt(x.c,2)+'<br>V '+Math.round(x.v)+' · '+fmt(p,0);
   tip.style.left=clamp(mouse.x+14,4,w-150)+'px';tip.style.top=clamp(mouse.y-40,4,h-80)+'px';
  }else tip.style.display='none';
 }
@@ -750,16 +841,16 @@ function drawSpark(cv,data,col){const{ctx,w,h}=sizeCanvas(cv,44);const mn=Math.m
  ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();
  const g=ctx.createLinearGradient(0,0,0,h);g.addColorStop(0,col+'44');g.addColorStop(1,col+'00');ctx.fillStyle=g;ctx.fill()}
 
-function renderTiles(){const sc=SC[S.scenario];
- const t=[['NQ / MNQ',sc.nq,2,(sc.nq-sc.gap[1])/sc.gap[1]*100,'#39c6ff'],
-  ['VXN · NASDAQ VOL',sc.vxn,2,sc.vxnD,'#e455f7'],['DXY',sc.dxy,2,sc.dxyD,'#f5d76e'],['US 10Y',sc.y10,2,sc.y10D*100,'#3ddc84']];
+function renderTiles(){const sc=SC[S.scenario],lv=liveVals();
+ const t=[['NQ / MNQ',liveStore[liveKey()]?liveStore[liveKey()].f.c:sc.nq,2,(sc.nq-sc.gap[1])/sc.gap[1]*100,'#39c6ff'],
+  ['VXN · NASDAQ VOL',lv.vxn,2,lv.vxnD,'#e455f7'],['DXY',lv.dxy,2,lv.dxyD,'#f5d76e'],['US 10Y',lv.y10,2,lv.y10D*100,'#3ddc84']];
  $('#tiles').innerHTML=t.map((x,i)=>{const cls=x[3]>0.001?'up':x[3]<-0.001?'dn':'fl';
   return '<div class="tile d'+(i+1)+'"><div class="sym">'+x[0]+'</div><div class="val">'+fmt(x[1],x[2])+(x[0]==='US 10Y'?'%':'')+'</div><div class="chg '+cls+'">'+(x[3]>0?'▲ +':'▼ ')+fmt(x[3],2)+(x[0]==='US 10Y'?' bp':'%')+'</div><canvas id="sp'+i+'"></canvas></div>'}).join('');
  t.forEach((x,i)=>{const col=x[0].indexOf('VXN')===0?'#e455f7':x[3]>=0?'#3ddc84':'#ff5470';
   drawSpark($('#sp'+i),genLine(x[1],x[3],70,31+i+seedSalt),col)});
  renderGauge();
 }
-function renderGauge(){const sc=SC[S.scenario];let g=$('#gaugeCard');
+function renderGauge(){const lv=liveVals();let g=$('#gaugeCard');
  if(!g){g=document.createElement('div');g.id='gaugeCard';g.className='card d2';g.style.marginTop='14px';
   g.innerHTML='<h3><span class="dot" style="background:var(--mag);box-shadow:0 0 8px var(--mag)"></span> Fear Gauge · VXN</h3><div class="gaugebox"><svg viewBox="0 0 220 132" width="230" id="gsvg"></svg><div class="gval" id="gval"></div><div class="gdelta" id="gdelta"></div><div class="gzones"><span style="color:var(--bull)">&lt;18 calm</span><span style="color:var(--amber)">18–26 elevated</span><span style="color:var(--bear)">26–30 hot</span><span style="color:var(--mag)">30+ extreme</span></div></div>';
   $('#tab-macro').insertBefore(g,$('#tab-macro').children[1]);
@@ -773,11 +864,11 @@ function renderGauge(){const sc=SC[S.scenario];let g=$('#gaugeCard');
    s+='<text x="'+p[0]+'" y="'+(p[1]+3)+'" fill="#5b6b8c" font-size="9" font-family="IBM Plex Mono" text-anchor="middle">'+v+'</text>'});
   s+='<g id="needle"><line x1="110" y1="110" x2="34" y2="110" stroke="#e9edf6" stroke-width="3" stroke-linecap="round"/><circle cx="110" cy="110" r="6" fill="#e9edf6"/></g>';
   svg.innerHTML=s;}
- const deg=clamp(sc.vxn,0,40)/40*180;
+ const deg=clamp(lv.vxn,0,40)/40*180;
  $('#needle').style.transform='rotate('+deg+'deg)';
- $('#gval').textContent=fmt(sc.vxn,2);$('#gval').style.color=sc.vxn>=30?'var(--mag)':sc.vxn>=26?'var(--bear)':sc.vxn>=18?'var(--amber)':'var(--bull)';
- $('#gdelta').textContent=(sc.vxnD>=0?'▲ +':'▼ ')+fmt(sc.vxnD,2)+'% today';
- $('#gdelta').className='gdelta '+(sc.vxnD>=0?'dn':'up');
+ $('#gval').textContent=fmt(lv.vxn,2);$('#gval').style.color=lv.vxn>=30?'var(--mag)':lv.vxn>=26?'var(--bear)':lv.vxn>=18?'var(--amber)':'var(--bull)';
+ $('#gdelta').textContent=(lv.vxnD>=0?'▲ +':'▼ ')+fmt(lv.vxnD,2)+'% today';
+ $('#gdelta').className='gdelta '+(lv.vxnD>=0?'dn':'up');
 }
 let newsF='all',newsQ='';
 function renderNews(){const sc=SC[S.scenario];
@@ -793,21 +884,17 @@ function renderInter(){const sc=SC[S.scenario];
  $('#regime').innerHTML=sc.regime;
 }
 
-/* ---- Tech News -2 desk ---- */
 function techId(i){return S.scenario+':'+i}
 function contrib(tk){const sc=SC[S.scenario];const w=NDXW[tk]||0;const c=sc.watch[tk]?sc.watch[tk][1]:0;
  return Math.round(sc.nq*w/100*c/100)}
 function renderTech(){const sc=SC[S.scenario];
  if(lastTechSc!==S.scenario){techTk=null;techSrc='all';lastTechSc=S.scenario}
- // watchlist
  $('#techWatch').innerHTML=Object.keys(sc.watch).map(tk=>{const w=sc.watch[tk];
   return '<div class="wchip'+(techTk===tk?' on':'')+'" data-wtk="'+tk+'"><div class="tk">'+tk+'</div><div class="px">'+fmt(w[0],2)+'</div><div class="cg '+(w[1]>=0?'up':'dn')+'">'+(w[1]>=0?'+':'')+fmt(w[1],1)+'%</div></div>'}).join('');
- // source select
  const srcs=Array.from(new Set(sc.tech.map(n=>n.src)));
  const sel=$('#techSrc');
  sel.innerHTML='<option value="all">All sources</option>'+srcs.map(s=>'<option value="'+s+'">'+s+'</option>').join('');
  sel.value=srcs.includes(techSrc)?techSrc:'all';techSrc=sel.value;
- // filter + sort
  let items=sc.tech.map((n,i)=>Object.assign({id:techId(i),idx:i},n));
  items=items.filter(n=>{
   if(techTk&&n.tk.indexOf(techTk)<0)return false;
@@ -822,28 +909,23 @@ function renderTech(){const sc=SC[S.scenario];
  if(techSort==='new')items.sort((a,b)=>b.t.localeCompare(a.t));
  if(techSort==='imp')items.sort((a,b)=>impR[a.imp]-impR[b.imp]||b.t.localeCompare(a.t));
  if(techSort==='pts')items.sort((a,b)=>Math.abs(b.pts)-Math.abs(a.pts));
- // sentiment
  const all=sc.tech;const nb=all.filter(n=>n.sent==='bull').length,nn=all.filter(n=>n.sent==='neut').length,ns=all.filter(n=>n.sent==='bear').length;
  const tot=Math.max(1,all.length);
  $('#sentBar').innerHTML='<i class="sb" style="width:'+(nb/tot*100)+'%"></i><i class="sn" style="width:'+(nn/tot*100)+'%"></i><i class="sr" style="width:'+(ns/tot*100)+'%"></i>';
  $('#sentBull').innerHTML='<span class="up">▲ '+nb+' bullish</span>';
  $('#sentNeut').textContent=nn+' neutral';
  $('#sentBear').innerHTML='<span class="dn">'+ns+' bearish ▼</span>';
- // saved count
  const scSaved=Object.keys(saved).filter(k=>k.indexOf(S.scenario+':')===0&&saved[k]).length;
  $('#savedCt').textContent=scSaved?('('+scSaved+')'):'';
- // drag headline
  let drag=0;Object.keys(sc.watch).forEach(tk=>{drag+=contrib(tk)});
  const dEl=$('#techDrag');dEl.textContent='MEGA-CAP TAPE: '+(drag>=0?'+':'')+drag+' pts NQ';
  dEl.style.color=drag>=0?'var(--bull)':'var(--bear)';
- // list
  $('#techList').innerHTML=items.length?items.map((n,i)=>{
   const pcls=n.pts>0?'pos':n.pts<0?'neg':'zero';
   const scls=n.sent==='bull'?'bull':n.sent==='bear'?'bear':'neut';
   const stxt=n.sent==='bull'?'BULL':n.sent==='bear'?'BEAR':'NEUT';
   return '<div class="tcard" style="animation-delay:'+(i*.04)+'s"><div class="th"><span class="tt">'+n.t+'</span><div class="hl">'+n.hl+'</div><button class="star'+(saved[n.id]?' on':'')+'" data-star="'+n.id+'" title="Save headline">'+(saved[n.id]?'★':'☆')+'</button></div><div class="sum">'+n.sum+'</div><div class="meta"><span class="src">'+n.src+'</span><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span><span class="sbadge '+scls+'">'+stxt+'</span><span class="pts '+pcls+'">'+(n.pts>0?'+':'')+n.pts+' pts NQ</span>'+n.tk.map(tk=>'<button class="tkchip" data-tk="'+tk+'">'+tk+'</button>').join('')+'</div></div>'}).join('')
  :'<div class="tcard"><div class="th"><span class="tt">—</span><div class="hl">No headlines match this filter.</div></div><div class="sum">Clear a chip, the ticker, or the search to see the feed again.</div></div>';
- // weights table
  const rows=Object.keys(NDXW).map(tk=>({tk,w:NDXW[tk],c:sc.watch[tk][1],p:contrib(tk)}));
  const mx=Math.max(1,...rows.map(r=>Math.abs(r.p)));
  rows.sort((a,b)=>a.p-b.p);
@@ -870,6 +952,12 @@ function renderSession(){const m=S.simMin;$('#clock').textContent=fmtTime(m)+':'
  else if(m<960){p.textContent='LIVE · RULES ON';p.className='pill live'}
  else{p.textContent='CLOSED';p.className='pill'}
 }
+function renderLiveUI(){const lp=$('#livePill');
+ lp.className='pill '+(S.live?'live':'warn');
+ lp.innerHTML='<i style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;'+(S.live?'animation:blink 1s infinite':'')+'"></i>'+(S.live?'LIVE':'PAUSED');
+ $('#pauseBtn').textContent=S.live?'⏸':'▶';
+ const b=$('#liveBadge');b.className='livebadge'+(S.live?'':' paused');b.innerHTML='<i></i>'+(S.live?'LIVE':'PAUSED');
+}
 
 function ping(f){if(!S.sound)return;try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();
  const o=audio.createOscillator(),g=audio.createGain();o.type='sine';o.frequency.value=f;
@@ -882,23 +970,33 @@ function toast(msg,undo){const t=document.createElement('div');t.className='toas
 function download(name,url){try{const a=document.createElement('a');a.download=name;a.href=url;a.rel='noopener';
  document.body.appendChild(a);a.click();a.remove();}catch(e){try{window.open(url,'_blank')}catch(e2){}}}
 
-function update(regen){if(regen)cache={};renderVerdict();renderTiles();drawMain();renderNews();renderTech();renderInter();renderRisk();renderSession();$('#tfLabel').textContent=S.tf==='D'?'Daily':S.tf}
+function update(regen){if(regen)cache={};renderVerdict();renderTiles();drawMain();renderNews();renderTech();renderInter();renderRisk();renderSession();renderLiveUI();$('#tfLabel').textContent=S.tf==='D'?'Daily':S.tf}
 
 const scenWrap=$('#scenBtns');
 Object.keys(SC).forEach(k=>{const b=document.createElement('button');b.textContent=SC[k].label;b.dataset.k=k;
- b.onclick=function(){S.scenario=k;syncScen();update(true);ping(520)};scenWrap.appendChild(b)});
+ b.onclick=function(){S.scenario=k;initMacro();lastLivePrice=null;syncScen();update(true);ping(520)};scenWrap.appendChild(b)});
 function syncScen(){$$('#scenBtns button').forEach(b=>b.classList.toggle('on',b.dataset.k===S.scenario))}
 $('#modeSel').onchange=e=>{S.mode=e.target.value;renderVerdict()};
 $('#spikeR').oninput=e=>{S.spike=+e.target.value;$('#spikeOut').textContent=S.spike+'%';renderVerdict()};
 $('#extR').oninput=e=>{S.extreme=+e.target.value;$('#extOut').textContent=S.extreme;renderVerdict()};
 $('#meanRevT').onchange=e=>{S.meanRev=e.target.checked;renderVerdict()};
 $('#guardT').onchange=e=>{S.guard=e.target.checked;renderVerdict()};
-$('#tfSel').onchange=e=>{S.tf=e.target.value;update(true)};
+$('#tfSel').onchange=e=>{S.tf=e.target.value;lastLivePrice=null;update(true)};
 $('#timeR').oninput=e=>{S.simMin=+e.target.value;renderSession();renderVerdict();drawMain()};
 $('#styleT').onchange=e=>{S.candles=e.target.checked;drawMain()};
 $('#ma20T').onchange=e=>{S.ma20=e.target.checked;drawMain()};
 $('#ma200T').onchange=e=>{S.ma200=e.target.checked;drawMain()};
+$('#vwapT').onchange=e=>{S.vwap=e.target.checked;drawMain()};
 $('#guidesT').onchange=e=>{S.guides=e.target.checked;drawMain()};
+$('#liveT').onchange=e=>{S.live=e.target.checked;renderLiveUI();drawMain()};
+$('#pauseBtn').onclick=()=>{S.live=!S.live;$('#liveT').checked=S.live;renderLiveUI();drawMain();ping(S.live?660:330)};
+$('#spdR').oninput=e=>{S.speed=+e.target.value;$('#spdOut').textContent=S.speed.toFixed(1)+'×'};
+$('#tvolR').oninput=e=>{S.tvol=+e.target.value;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×'};
+$('#sealBtn').onclick=()=>{sealBar(getLive());tickUI();ping(760);toast('Bar sealed · '+getLive().seals+' this session')};
+$('#stepBtn').onclick=()=>{doTick(1);tickUI()};
+$('#resetLiveBtn').onclick=()=>{const k=liveKey();const snap=liveStore[k]?JSON.parse(JSON.stringify(liveStore[k])):null;
+ delete liveStore[k];lastLivePrice=null;tickUI();
+ toast('Live tape reset',function(){if(snap)liveStore[k]=snap;tickUI()})};
 $('#stopDn').onclick=()=>{S.stop=clamp(S.stop-5,5,100);renderRisk();renderVerdict()};
 $('#stopUp').onclick=()=>{S.stop=clamp(S.stop+5,5,100);renderRisk();renderVerdict()};
 $('#stopIn').onchange=e=>{S.stop=clamp(+e.target.value||25,5,100);renderRisk();renderVerdict()};
@@ -911,13 +1009,13 @@ $('#pnlIn').onchange=e=>{S.pnl=+e.target.value||0;renderRisk();renderVerdict()};
 $('#b0').onclick=()=>{S.bullets[0]=!S.bullets[0];renderRisk();renderVerdict();ping(440)};
 $('#b1').onclick=()=>{S.bullets[1]=!S.bullets[1];renderRisk();renderVerdict();ping(440)};
 $('#soundBtn').onclick=()=>{S.sound=!S.sound;$('#soundBtn').textContent=S.sound?'🔊':'🔇';if(S.sound)ping(660)};
-$('#refreshBtn').onclick=()=>{seedSalt++;autoLeft=900;update(true);ping(520);toast('Feed refreshed · '+fmtTime(S.simMin)+' EST')};
+$('#refreshBtn').onclick=()=>{seedSalt++;autoLeft=900;initMacro();lastLivePrice=null;update(true);ping(520);toast('Feed refreshed · '+fmtTime(S.simMin)+' EST')};
 $('#resetBtn').onclick=()=>{undoSnap=JSON.parse(JSON.stringify(S));const savedSnap=JSON.parse(JSON.stringify(saved));
- S=Object.assign({},DEF,{bullets:[false,false]});saved={};
+ S=Object.assign({},DEF,{bullets:[false,false]});saved={};initMacro();lastLivePrice=null;
  syncInputs();syncScen();update(true);toast('Reset to defaults',function(){S=undoSnap;saved=savedSnap;syncInputs();syncScen();update(true)})};
 $('#randBtn').onclick=()=>{const ks=Object.keys(SC);S.scenario=ks[Math.floor(Math.random()*ks.length)];
  S.spike=+(2+Math.random()*8).toFixed(1);S.extreme=Math.round(24+Math.random()*12);
- syncInputs();syncScen();update(true);ping(600);toast('Shuffled: '+SC[S.scenario].label)};
+ initMacro();lastLivePrice=null;syncInputs();syncScen();update(true);ping(600);toast('Shuffled: '+SC[S.scenario].label)};
 $('#pngBtn').onclick=()=>{download('NQ_'+S.scenario+'_'+S.tf+'.png',$('#nqChart').toDataURL('image/png'));toast('Chart PNG exported')};
 $('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},savedHeadlines:Object.keys(saved).filter(k=>saved[k]),scenario:SC[S.scenario]},null,2)],{type:'application/json'});
  download('nq_snapshot.json',URL.createObjectURL(blob));toast('Snapshot JSON exported')};
@@ -947,18 +1045,25 @@ wrap.addEventListener('pointerleave',()=>{mouse=null;drawMain()});
 function syncInputs(){$('#modeSel').value=S.mode;$('#spikeR').value=S.spike;$('#spikeOut').textContent=S.spike+'%';
  $('#extR').value=S.extreme;$('#extOut').textContent=S.extreme;$('#meanRevT').checked=S.meanRev;$('#guardT').checked=S.guard;
  $('#tfSel').value=S.tf;$('#timeR').value=S.simMin;$('#styleT').checked=S.candles;$('#ma20T').checked=S.ma20;
- $('#ma200T').checked=S.ma200;$('#guidesT').checked=S.guides;$('#soundBtn').textContent=S.sound?'🔊':'🔇'}
+ $('#ma200T').checked=S.ma200;$('#vwapT').checked=S.vwap;$('#guidesT').checked=S.guides;
+ $('#liveT').checked=S.live;$('#spdR').value=S.speed;$('#spdOut').textContent=S.speed.toFixed(1)+'×';
+ $('#tvolR').value=S.tvol;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×';
+ $('#soundBtn').textContent=S.sound?'🔊':'🔇'}
 new ResizeObserver(()=>{drawMain();renderTiles()}).observe(wrap);
-setInterval(()=>{renderSession();autoLeft--;if(autoLeft<=0){autoLeft=900;seedSalt++;update(true);toast('Auto-refresh (15 min)')}
+let lastT=performance.now();
+setInterval(()=>{const now=performance.now();let dt=(now-lastT)/1000;lastT=now;dt=clamp(dt,0,.5);
+ if(S.live){doTick(dt*S.speed);tickUI();}
+},250);
+setInterval(()=>{renderSession();autoLeft--;if(autoLeft<=0){autoLeft=900;seedSalt++;initMacro();lastLivePrice=null;update(true);toast('Auto-refresh (15 min)')}
  $('#autoPill').textContent='auto '+fmtTime(autoLeft)},1000);
-syncInputs();syncScen();update(true);
+initMacro();syncInputs();syncScen();update(true);tickUI();
 })();
 </script>
 </body>
 </html>
 """
 
-components.html(HTML, height=2000, scrolling=True)
+components.html(HTML, height=2100, scrolling=True)
 
 
 def _bare_fallback() -> None:
