@@ -1,28 +1,30 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v3.0 "REAL FEED"
+NQ COMMAND · Haroon — v3.1 "LIVE WIRE"
 Streamlit entry point: app.py
 
-HOW IT IS LIVE (the honest pipeline, also shown in-app under DATA PIPELINE):
-  1. This Streamlit server polls Yahoo Finance's public v8 chart API
-     (no API key) for NQ=F / MNQ=F / ^NDX, ^VXN, DX-Y.NYB, ^TNX and the
-     eight mega-cap watchlist names, using a thread pool + TTL cache.
-  2. A zero-height "pump" component (st.fragment(run_every=poll)) posts the
-     payload into the dashboard iframe via a same-origin CustomEvent, so the
-     main iframe NEVER re-renders and your sliders / saved headlines survive.
-  3. The chart, fear engine, gauge, tiles and tech desk re-read the payload.
-     Yahoo CME quotes are delayed ~10-15 min — the badge says LIVE·DELAYED.
-  4. If the network/API fails, the dashboard falls back to the clearly-labelled
-     SIM TAPE (the old seeded random-walk) so nothing ever shows a dead chart.
-
-UI state persists in localStorage; native Streamlit bar chooses contract,
-poll interval and manual refresh. Requires nothing beyond stdlib + streamlit.
+Fixes the stale Tech News -2 desk: headlines are now REAL and refreshing.
+  * Server pulls Google News RSS (per mega-cap ticker + Nasdaq/semis wires,
+    last-48h window) and CNBC Technology RSS — no API keys, thread-pooled,
+    TTL-cached (180s), deduped by title, tickers merged.
+  * Sentiment / impact / NQ-point estimate are auto-tagged from headline
+    keywords (labelled as estimates in-app), newest-first by publish time.
+  * Items ride the same zero-height pump iframe into the persistent dashboard,
+    so the desk refreshes without reloading your sliders or saved headlines.
+  * Headlines are clickable (open original article), ages tick live, a
+    "Last 24h" filter is added, and saved IDs are stable title hashes.
+  * If every wire fails, the desk falls back to the clearly-labelled SIM
+    CONTEXT so it never shows a dead panel. Prices remain Yahoo delayed.
 """
 
+import email.utils
+import hashlib
 import json
+import re
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
 import streamlit as st
@@ -49,14 +51,25 @@ st.markdown("""
     color:#e9edf6 !important; font-family:monospace;}
   button[kind="secondary"] {background:#121b30 !important; border:1px solid #27395c !important;
     color:#39c6ff !important; font-family:monospace;}
-  .stCaption p, [data-testid="stCaptionContainer"] p {color:#5b6b8c !important; font-family:monospace;}
+  [data-testid="stCaptionContainer"] p {color:#5b6b8c !important; font-family:monospace;}
 </style>
 """, unsafe_allow_html=True)
 
 WATCH = ["NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO"]
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-      "Accept": "application/json"}
+      "Accept": "*/*"}
+
+BEAR_WORDS = ["fall", "drop", "slump", "cut", "miss", "warn", "probe", "antitrust",
+              "lawsuit", "downgrade", "selloff", "sell-off", "fear", "recall", "layoff",
+              "ban", "curb", "tumble", "sink", "slide", "plunge", "loss", "delay",
+              "halt", "investigation", "tariff", "weak", "slow", "scrutiny", "fine"]
+BULL_WORDS = ["rise", "jump", "beat", "rally", "surge", "upgrade", "record", "boost",
+              "gain", "buy", "expand", "launch", "win", "approval", "soar", "climb",
+              "rebound", "growth", "profit", "deal", "partner", "breakthrough", "strong",
+              "raise", "bull", "optimis", "outperform"]
+HIGH_WORDS = ["earnings", "guidance", "antitrust", "fed", "ban", "lawsuit", "downgrade",
+              "upgrade", "forecast", "recall", "merger", "acqui", "ceo", "layoff"]
 
 
 def _chart(sym: str, interval: str, rng: str):
@@ -94,6 +107,81 @@ def _quote(sym: str):
     return r
 
 
+def _tag(title: str):
+    low = title.lower()
+    b = sum(1 for w in BEAR_WORDS if w in low)
+    u = sum(1 for w in BULL_WORDS if w in low)
+    score = u - b
+    sent = "bull" if score > 0 else "bear" if score < 0 else "neut"
+    strength = min(3, abs(score)) or 1
+    imp = "high" if (strength >= 2 or any(w in low for w in HIGH_WORDS)) else (
+        "med" if score != 0 else "low")
+    return sent, strength, imp
+
+
+def _rss(url: str, default_src: str, tickers: list, strip_source: bool):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=9) as r:
+        raw = r.read()
+    root = ET.fromstring(raw)
+    out = []
+    for it in list(root.iter("item"))[:6]:
+        title = (it.findtext("title") or "").strip()
+        link = (it.findtext("link") or "").strip()
+        if not title:
+            continue
+        src = (it.findtext("source") or "").strip() or default_src
+        if strip_source and " - " in title:
+            head, _, tail = title.rpartition(" - ")
+            if head and len(tail) < 40:
+                title = head
+                src = (it.findtext("source") or tail).strip()
+        try:
+            ts = email.utils.parsedate_to_datetime(it.findtext("pubDate")).timestamp()
+        except Exception:
+            ts = time.time()
+        sent, strength, imp = _tag(title)
+        out.append({
+            "id": hashlib.md5(title.lower().encode()).hexdigest()[:10],
+            "ts": int(ts), "src": src.upper()[:24], "imp": imp, "sent": sent,
+            "strength": strength, "tk": tickers, "hl": title, "link": link,
+            "sum": "via " + src + " · auto-tagged " + sent.upper() +
+                   " · tap headline to open the original article",
+        })
+    return out
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def build_news():
+    jobs = []
+    for w in WATCH:
+        q = urllib.parse.quote(f"{w} stock when:2d")
+        jobs.append((f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en",
+                     "GOOGLE WIRE", [w], True))
+    for q, tk in [("Nasdaq 100 futures when:2d", ["NQ"]),
+                  ("semiconductor stocks when:2d", ["SEMIS"])]:
+        jobs.append(("https://news.google.com/rss/search?q=" + urllib.parse.quote(q)
+                     + "&hl=en-US&gl=US&ceid=US:en", "GOOGLE WIRE", tk, True))
+    jobs.append(("https://www.cnbc.com/id/19854910/device/rss/rss.html",
+                 "CNBC TECH", ["MKT"], False))
+    merged, errs = {}, []
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        futs = [ex.submit(_rss, u, s, t, strip) for (u, s, t, strip) in jobs]
+        for f in futs:
+            try:
+                for item in f.result():
+                    if item["id"] in merged:
+                        old = merged[item["id"]]
+                        old["tk"] = sorted(set(old["tk"]) | set(item["tk"]))
+                        old["ts"] = max(old["ts"], item["ts"])
+                    else:
+                        merged[item["id"]] = item
+            except Exception as e:  # noqa: BLE001
+                errs.append(str(e)[:60])
+    items = sorted(merged.values(), key=lambda x: -x["ts"])[:60]
+    return {"ok": bool(items), "items": items, "ts": time.time(), "errs": errs[:4]}
+
+
 @st.cache_data(ttl=20, show_spinner=False)
 def build_payload(contract: str, poll: int):
     jobs = {
@@ -115,8 +203,9 @@ def build_payload(contract: str, poll: int):
                 payload[k] = {"ok": False, "err": str(e)[:90]}
                 errs.append(k)
     y = payload.get("y10", {})
-    if y.get("ok") and y.get("last") and y["last"] > 20:  # ^TNX legacy scaling
+    if y.get("ok") and y.get("last") and y["last"] > 20:
         y["last"] = round(y["last"] / 10.0, 3)
+    payload["news"] = build_news()
     payload["errs"] = errs
     payload["ok"] = bool(payload.get("c5", {}).get("ok")
                          and payload["c5"].get("candles"))
@@ -128,16 +217,17 @@ with st.container():
     contract = c1.selectbox("Contract", ["NQ=F", "MNQ=F", "^NDX"], index=0)
     poll = c2.selectbox("Poll every", [15, 30, 60, 120], index=1,
                         format_func=lambda s: f"{s}s")
-    if c3.button("⟳ Refresh feed"):
+    if c3.button("⟳ Refresh feed + wire"):
         build_payload.clear()
-    c4.caption("Yahoo public API · CME delayed ~10–15 min · sim fallback labelled")
+        build_news.clear()
+    c4.caption("Prices: Yahoo delayed ~10–15m · Wire: Google News + CNBC RSS, 180s cache")
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NQ COMMAND · Haroon — Real Feed</title>
+<title>NQ COMMAND · Haroon — Live Wire</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -213,7 +303,7 @@ body{background:var(--bg0);color:var(--ink);font-family:var(--disp);font-size:15
 .playbook li b{color:var(--ink)}
 .grid{display:grid;grid-template-columns:1fr 330px;gap:18px;align-items:start}
 .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:16px;padding:16px;animation:rise .6s cubic-bezier(.2,.8,.2,1) both}
-.card h3{font-size:13px;letter-spacing:2px;color:var(--mut);font-weight:600;text-transform:uppercase;display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.card h3{font-size:13px;letter-spacing:2px;color:var(--mut);font-weight:600;text-transform:uppercase;display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 .card h3 .dot{width:7px;height:7px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
 @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 .d1{animation-delay:.05s}.d2{animation-delay:.12s}.d3{animation-delay:.2s}.d4{animation-delay:.28s}.d5{animation-delay:.36s}
@@ -323,9 +413,13 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
 .tlist{display:flex;flex-direction:column;gap:10px;max-height:560px;overflow-y:auto;padding-right:6px}
 .tcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px 15px;animation:rise .4s both;transition:border-color .15s}
 .tcard:hover{border-color:var(--line2)}
+.tcard.fresh{border-left:3px solid var(--cyan)}
 .tcard .th{display:flex;align-items:flex-start;gap:10px}
-.tcard .tt{font-family:var(--mono);font-size:11px;color:var(--cyan);padding-top:2px;flex:none}
+.tcard .tt{font-family:var(--mono);font-size:11px;color:var(--cyan);padding-top:2px;flex:none;min-width:52px}
 .tcard .hl{font-size:14.5px;font-weight:600;flex:1}
+.tcard .hl[data-link]:not([data-link=""]){cursor:pointer}
+.tcard .hl[data-link]:not([data-link=""]):hover{color:var(--cyan);text-decoration:underline}
+.tcard .hl .ext{font-size:11px;color:var(--dim);margin-left:6px}
 .tcard .sum{color:var(--mut);font-size:12.5px;margin-top:4px}
 .tcard .meta{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;align-items:center}
 .tkchip{font-family:var(--mono);font-size:10px;padding:3px 8px;border-radius:6px;border:1px solid var(--line2);color:var(--cyan);cursor:pointer;background:var(--bg1)}
@@ -354,6 +448,8 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
 .pipe b{color:var(--ink)}
 .feedlines{margin-top:10px;display:grid;gap:4px;font-family:var(--mono);font-size:11px}
 .feedlines .ok{color:var(--bull)}.feedlines .bad{color:var(--bear)}
+.wirestat{font-family:var(--mono);font-size:11px;padding:4px 10px;border-radius:6px;border:1px solid var(--bull);color:var(--bull)}
+.wirestat.sim{border-color:var(--amber);color:var(--amber)}
 .why{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
 .why pre{font-family:var(--mono);font-size:12px;background:var(--bg1);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;color:var(--mut);line-height:1.7}
 .why pre .bad{color:var(--bear)}.why pre .good{color:var(--bull)}.why pre .hl{color:var(--cyan)}
@@ -377,7 +473,7 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
   <div class="logo">
     <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-    NQ&nbsp;COMMAND <small>/ HAROON · v3.0 REAL-FEED</small>
+    NQ&nbsp;COMMAND <small>/ HAROON · v3.1 LIVE-WIRE</small>
   </div>
   <span class="pill" id="sessionPill">—</span>
   <span class="clock" id="clock">—</span>
@@ -472,6 +568,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       <section id="tab-tech" hidden>
         <div class="card d1">
           <h3><span class="dot" style="background:var(--cyan);box-shadow:0 0 8px var(--cyan)"></span> Tech News -2 · Mega-Cap Desk
+            <span class="wirestat sim" id="wireStat">WIRE…</span>
             <span style="margin-left:auto;font-family:var(--mono);font-size:11px" id="techDrag"></span></h3>
           <div class="watch" id="techWatch"></div>
           <div class="sentwrap">
@@ -480,6 +577,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
           </div>
           <div class="newsctl">
             <button class="chip on" data-tf="all">All</button>
+            <button class="chip" data-tf="fresh">Last 24h</button>
             <button class="chip" data-tf="high">High impact</button>
             <button class="chip" data-tf="bull">Bullish</button>
             <button class="chip" data-tf="bear">Bearish</button>
@@ -515,10 +613,10 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       <div class="card d1">
         <h3><span class="dot" style="background:var(--bull);box-shadow:0 0 8px var(--bull)"></span> Data Pipeline · how it is live</h3>
         <div class="pipe">
-          <div class="st"><span class="n">1</span><span><b>Server poll.</b> Streamlit hits Yahoo's public v8 chart API (no key) for the contract, ^VXN, DXY, 10Y and 8 mega-caps, thread-pooled, TTL-cached.</span></div>
-          <div class="st"><span class="n">2</span><span><b>Pump iframe.</b> A 0-px fragment re-runs every poll and posts the payload here via CustomEvent — this dashboard never reloads, your state survives.</span></div>
-          <div class="st"><span class="n">3</span><span><b>Re-read.</b> Chart, tiers, gauge, tiles and desk update from real candles. Yahoo CME quotes are <b>delayed ~10–15 min</b>.</span></div>
-          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> No network / API error → clearly-labelled SIM TAPE keeps the chart alive. Never a dead screen.</span></div>
+          <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key) for contract, ^VXN, DXY, 10Y, 8 mega-caps. CME delayed ~10–15 min.</span></div>
+          <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h window) and CNBC Tech RSS, deduped, 180s cache. Sentiment/impact auto-tagged from keywords — verify before trading.</span></div>
+          <div class="st"><span class="n">3</span><span><b>Pump.</b> A 0-px fragment posts both into this iframe every poll; your sliders and saved headlines survive.</span></div>
+          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → labelled SIM CONTEXT. Prices down → labelled SIM TAPE. Never a dead panel.</span></div>
         </div>
         <div class="feedlines" id="feedLines"></div>
         <div class="toggle" style="margin-top:8px"><span>Use live feed when available</span><label class="sw"><input type="checkbox" id="feedT" checked><i></i></label></div>
@@ -587,7 +685,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       </div>
     </aside>
   </div>
-  <footer>REAL FEED: YAHOO PUBLIC API · CME DELAYED ~10–15M · SIM FALLBACK LABELLED · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
+  <footer>PRICES: YAHOO DELAYED ~10–15M · WIRE: GOOGLE NEWS + CNBC RSS (180s) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
 </div>
 <div class="toasts" id="toasts"></div>
 
@@ -597,20 +695,21 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const fmt=(n,d)=>n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
-const LS='nqcmd-v30';
+const LS='nqcmd-v31';
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const DEF={scenario:'today',tf:'5m',mode:'fixed',spike:5,extreme:30,simMin:620,guard:true,meanRev:true,
   candles:true,ma20:true,ma200:true,vwap:true,guides:true,stop:25,ct:1,pnl:0,bullets:[false,false],sound:true,
   live:true,speed:1,tvol:1,useFeed:true};
 let S=Object.assign({},DEF,{bullets:[false,false]});
-try{const h=JSON.parse(localStorage.getItem(LS)||'null');if(h&&h.S)S=Object.assign(S,h.S);}catch(e){}
-let saved={};try{const h=JSON.parse(localStorage.getItem(LS)||'null');if(h&&h.saved)saved=h.saved;}catch(e){}
+let saved={};
+try{const h=JSON.parse(localStorage.getItem(LS)||'null');if(h&&h.S)S=Object.assign(S,h.S);if(h&&h.saved)saved=h.saved;}catch(e){}
 function persist(){try{localStorage.setItem(LS,JSON.stringify({S:S,saved:saved}))}catch(e){}}
 
 let seedSalt=0,lastTier=null,audio=null,undoSnap=null;
 let techF='all',techQ='',techTk=null,techSort='new',techSrc='all',lastTechSc=null;
 let liveStore={},lastLivePrice=null,tickFlash=0;
-let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},errs:[],levels:null};
+let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},errs:[],levels:null,news:[],newsTs:0,newsErrs:[]};
 
 const NDXW={NVDA:8.4,AAPL:8.8,MSFT:7.9,AMZN:5.2,GOOGL:5.0,META:4.6,TSLA:3.1,AVGO:3.4};
 
@@ -637,7 +736,6 @@ const SC={
    {t:'10:00',tag:'VOL',imp:'high',txt:'VXN +7.14% to 24.32 — elevated fear, NOT capitulation (30+).',sub:'tier-2: short retests only, 1 MNQ'},
    {t:'10:00',tag:'DATA',imp:'low',txt:'Richmond Manufacturing 4 vs 3 est — non-event.',sub:'ignore'},
    {t:'09:30',tag:'VOL',imp:'med',txt:'NQ opens inside gap, flushes then reclaims the open.',sub:'gap-and-go vs fill undecided'},
-   {t:'09:12',tag:'TECH',imp:'high',txt:'NVDA premarket weakness on export-curbs chatter.',sub:'see Tech News -2'},
    {t:'08:30',tag:'RATES',imp:'med',txt:'10Y steady, DXY soft — no dollar bid into the miss.',sub:'squeeze risk on the table'},
    {t:'04:00',tag:'VOL',imp:'high',txt:'Overnight gap down on confidence jitters.',sub:'gap zone = overhead resistance'}]},
  calm:{label:'CALM DRIFT',vxn:15.2,vxnD:.8,dxy:105.4,dxyD:.1,y10:4.98,y10D:.02,
@@ -651,8 +749,7 @@ const SC={
    {t:'09:40',src:'CNBC TECH',imp:'med',sent:'bull',tk:['NVDA','AVGO'],pts:14,hl:'AI capex checks steady; semis grind higher on quiet volume.',sum:'Pullbacks to the 20 MA are the entries.'},
    {t:'08:20',src:'THE VERGE',imp:'low',sent:'bull',tk:['AAPL'],pts:8,hl:'AAPL services momentum continues.',sum:'Slow lift under the index.'},
    {t:'07:05',src:'WIRED',imp:'low',sent:'neut',tk:['MSFT','GOOGL'],pts:3,hl:'Cloud pricing stable; enterprise budgets unchanged.',sum:'Nothing to fade.'}],
-  news:[{t:'10:05',tag:'VOL',imp:'low',txt:'VXN quiet — trend structure intact.',sub:'tier-0'},
-   {t:'09:40',tag:'TECH',imp:'med',txt:'Semis grind higher on steady AI capex checks.',sub:'see Tech News -2'}]},
+  news:[{t:'10:05',tag:'VOL',imp:'low',txt:'VXN quiet — trend structure intact.',sub:'tier-0'}]},
  building:{label:'FEAR BUILDING',vxn:21.6,vxnD:4.2,dxy:105.9,dxyD:.3,y10:5.04,y10D:.03,
   nq:28050,gap:[28020,28200],low:27980,supply:28200,vol5:20,
   k5:[[0,28200],[.3,28160],[.6,28080],[.8,27980],[1,28050]],kD:[[0,27200],[.7,28300],[1,28050]],volD:150,
@@ -664,8 +761,7 @@ const SC={
    {t:'09:55',src:'BLOOMBERG TECH',imp:'high',sent:'bear',tk:['NVDA'],pts:-16,hl:'Semi orders show digestion; channel checks trim Q1 builds.',sum:'Short pullbacks, do not chase breaks.'},
    {t:'08:35',src:'REUTERS TECH',imp:'med',sent:'bear',tk:['TSLA'],pts:-12,hl:'TSLA price-target trims stack up.',sum:'Beta drag in a fading tape.'},
    {t:'07:15',src:'CNBC TECH',imp:'med',sent:'neut',tk:['MSFT'],pts:-4,hl:'MSFT slips with the tape despite intact fundamentals.',sum:'Sympathy selling.'}],
-  news:[{t:'10:10',tag:'VOL',imp:'med',txt:'VXN building, trend down.',sub:'tier-1'},
-   {t:'09:55',tag:'TECH',imp:'high',txt:'Semi channel checks trim Q1 builds.',sub:'see Tech News -2'}]},
+  news:[{t:'10:10',tag:'VOL',imp:'med',txt:'VXN building, trend down.',sub:'tier-1'}]},
  capit:{label:'CAPITULATION',vxn:33.8,vxnD:14.6,dxy:106.6,dxyD:.6,y10:4.88,y10D:-.13,
   nq:27310,gap:[27600,28100],low:27180,supply:27600,vol5:46,
   k5:[[0,28100],[.25,27900],[.5,27600],[.7,27350],[.85,27180],[1,27310]],kD:[[0,27600],[.7,28200],[1,27310]],volD:260,
@@ -677,8 +773,7 @@ const SC={
    {t:'09:58',src:'REUTERS TECH',imp:'high',sent:'bear',tk:['NVDA','AVGO'],pts:-70,hl:'Semis in free-fall as forced de-risking hits AI names.',sum:'Capitulation tier: NO new shorts here.'},
    {t:'09:31',src:'BLOOMBERG TECH',imp:'high',sent:'bear',tk:['TSLA','META'],pts:-48,hl:'High-beta megas flush on margin-call chatter.',sum:'Wait for the reclaim close.'},
    {t:'08:02',src:'WIRED',imp:'med',sent:'neut',tk:['AAPL','MSFT'],pts:-20,hl:'Even the defenders break as cash is raised everywhere.',sum:'Correlations go to 1; sizing matters most.'}],
-  news:[{t:'10:02',tag:'VOL',imp:'high',txt:'VXN extreme — capitulation tier active.',sub:'no new shorts at lows'},
-   {t:'09:58',tag:'TECH',imp:'high',txt:'Semis free-fall; forced de-risking.',sub:'see Tech News -2'}]},
+  news:[{t:'10:02',tag:'VOL',imp:'high',txt:'VXN extreme — capitulation tier active.',sub:'no new shorts at lows'}]},
  crush:{label:'VOL CRUSH',vxn:19.4,vxnD:-8.9,dxy:105.2,dxyD:-.4,y10:5.06,y10D:.05,
   nq:28520,gap:[28300,28400],low:28290,supply:28600,vol5:16,
   k5:[[0,28300],[.3,28290],[.6,28400],[.85,28480],[1,28520]],kD:[[0,27000],[.7,28100],[1,28520]],volD:130,
@@ -690,8 +785,7 @@ const SC={
    {t:'09:44',src:'CNBC TECH',imp:'high',sent:'bull',tk:['NVDA','AVGO'],pts:38,hl:'Semi squeeze as shorts cover into the vol crush.',sum:'Longs with trend; do not fade strength.'},
    {t:'08:50',src:'BLOOMBERG TECH',imp:'med',sent:'bull',tk:['TSLA'],pts:22,hl:'High-beta leads the squeeze as fear unwinds.',sum:'Yesterday\'s drag now lifts hardest.'},
    {t:'07:20',src:'THE VERGE',imp:'low',sent:'bull',tk:['META','AMZN'],pts:14,hl:'Ad and commerce checks revise up; consumer fears look overdone.',sum:'Respect the tape, not yesterday\'s headline.'}],
-  news:[{t:'10:08',tag:'VOL',imp:'med',txt:'Vol crush — gap fully filled.',sub:'shorts covering'},
-   {t:'09:44',tag:'TECH',imp:'high',txt:'Semi squeeze as shorts cover.',sub:'see Tech News -2'}]}
+  news:[{t:'10:08',tag:'VOL',imp:'med',txt:'Vol crush — gap fully filled.',sub:'shorts covering'}]}
 };
 
 /* ---------- feed intake ---------- */
@@ -716,12 +810,14 @@ function onFeed(p){if(!p)return;
  if(p.y10&&p.y10.ok)FEED.macro.y10=p.y10.last,FEED.macro.y10D=(p.y10.chg||0)/100;
  FEED.watch={};
  Object.keys(NDXW).forEach(w=>{const q=p['w_'+w];if(q&&q.ok)FEED.watch[w]=[q.last,q.chg]});
+ if(p.news){FEED.news=p.news.ok?p.news.items:[];FEED.newsTs=p.news.ts||0;FEED.newsErrs=p.news.errs||[];}
  FEED.ok=!!(S.useFeed&&FEED.c5.length>10&&FEED.price);
  FEED.levels=computeLevels();
  lastLivePrice=null;cache={};
- update(false);renderFeedLines();
+ update(false);
 }
 function effLive(){return S.useFeed&&FEED.ok&&(Date.now()/1000-FEED.ts)<FEED.poll*4}
+function wireLive(){return S.useFeed&&FEED.news.length>0&&(Date.now()/1000-FEED.newsTs)<900}
 function activeSC(){const b=SC[S.scenario];if(!effLive())return b;
  const L=FEED.levels||{gap:b.gap,low:b.low,supply:b.supply};
  const w=Object.keys(b.watch).map(k=>[k,FEED.watch[k]||b.watch[k]]);
@@ -730,14 +826,19 @@ function activeSC(){const b=SC[S.scenario];if(!effLive())return b;
   dxyD:FEED.macro.dxyD!=null?FEED.macro.dxyD:b.dxyD,y10:FEED.macro.y10!=null?FEED.macro.y10:b.y10,
   y10D:FEED.macro.y10D!=null?FEED.macro.y10D:b.y10D,gap:L.gap,low:L.low,supply:L.supply,
   watch:Object.fromEntries(w)})}
+function ageStr(ts){const s=Math.max(0,Date.now()/1000-ts);
+ if(s<60)return Math.floor(s)+'s';if(s<3600)return Math.floor(s/60)+'m';
+ if(s<86400)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d'}
 function renderFeedLines(){const el=$('#feedLines');const live=effLive();
  const age=Math.max(0,Math.round(Date.now()/1000-FEED.ts));
- let h='<span class="'+(live?'ok':'bad')+'">'+(live?'● LIVE · '+FEED.contract+' · '+FEED.c5.length+'×5m candles · fetched '+age+'s ago':'● SIM TAPE · feed unavailable or disabled')+'</span>';
+ let h='<span class="'+(live?'ok':'bad')+'">'+(live?'● PRICES LIVE · '+FEED.contract+' · '+FEED.c5.length+'×5m · '+age+'s ago':'● SIM TAPE · prices unavailable/disabled')+'</span>';
+ h+='<span class="'+(wireLive()?'ok':'bad')+'">'+(wireLive()?'● WIRE LIVE · '+FEED.news.length+' headlines · '+ageStr(FEED.newsTs)+' ago':'● WIRE DOWN · sim context shown')+'</span>';
  h+='<span class="'+(FEED.macro.vxn!=null?'ok':'bad')+'">^VXN '+(FEED.macro.vxn!=null?fmt(FEED.macro.vxn,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.dxy!=null?'ok':'bad')+'">DXY '+(FEED.macro.dxy!=null?fmt(FEED.macro.dxy,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.y10!=null?'ok':'bad')+'">10Y '+(FEED.macro.y10!=null?fmt(FEED.macro.y10,2)+'%':'—')+'</span>';
  h+='<span class="'+(Object.keys(FEED.watch).length===8?'ok':'bad')+'">watch '+Object.keys(FEED.watch).length+'/8</span>';
- if(FEED.errs.length)h+='<span class="bad">errs: '+FEED.errs.join(', ')+'</span>';
+ if(FEED.errs.length)h+='<span class="bad">price errs: '+esc(FEED.errs.join(', '))+'</span>';
+ if(FEED.newsErrs.length)h+='<span class="bad">wire errs: '+esc(FEED.newsErrs.join(' | '))+'</span>';
  el.innerHTML=h;
  $('#symLabel').textContent=effLive()?FEED.contract:'SIM · '+SC[S.scenario].label;
  const lp=$('#livePill');
@@ -844,7 +945,8 @@ function verdict(){const e=engine(),sc=e.sc;const T=[];
   if(e.nearLow)T.push(['warn','near session low → extension filter ON']);
   if(S.meanRev)T.push(['info','mean-reversion weeks: prefer reclaim longs']);
   if(spent)T.push(['block','2 bullets spent → observe only']);
-  T.push([effLive()?'ok':'warn',effLive()?'source: LIVE delayed feed':'source: SIM fallback']);
+  T.push([effLive()?'ok':'warn',effLive()?'prices: LIVE delayed':'prices: SIM fallback']);
+  T.push([wireLive()?'ok':'warn',wireLive()?'wire: LIVE headlines':'wire: SIM context']);
  }
  if(S.stop>25)T.push(['info','stop > 25 pts → size locked 1 MNQ']);
  return{color,title,body,shortP,longP,play,T,icon,e};
@@ -858,7 +960,7 @@ function renderVerdict(){const v=verdict();const el=$('#verdict');
    return '<span class="lad'+(on?' on':'')+'" style="'+(on?'background:'+TIER_COLS[i]+';border-color:'+TIER_COLS[i]+';color:#05070d':'')+'">'+n+'</span>'}).join('')+'</div>';}
  h+='<div class="policies"><span class="pol"><b style="color:var(--bear)">SHORT:</b> '+v.shortP+'</span><span class="pol"><b style="color:var(--bull)">LONG:</b> '+v.longP+'</span><span class="pol"><b style="color:var(--cyan)">SIZE:</b> '+(S.stop>25?1:S.ct)+' MNQ · '+S.stop+'pt</span></div>';
  if(v.play.length)h+='<ul class="playbook">'+v.play.map(p=>'<li>'+p+'</li>').join('')+'</ul>';
- if(v.T.length)h+='<div class="trace">'+v.T.map(t=>'<span class="tr '+t[0]+'">'+t[1]+'</span>').join('')+'</div>';
+ if(v.T.length)h+='<div class="trace">'+v.T.map(t=>'<span class="tr '+t[0]+'">'+esc(t[1])+'</span>').join('')+'</div>';
  el.innerHTML=h;
  const t=v.e.tier+(S.mode==='legacy'?9:0);
  if(lastTier!==null&&t!==lastTier){ping(660);setTimeout(function(){ping(880)},120);}
@@ -935,15 +1037,12 @@ function drawSpark(cv,data,col){const{ctx,w,h}=sizeCanvas(cv,44);const mn=Math.m
  const g=ctx.createLinearGradient(0,0,0,h);g.addColorStop(0,col+'44');g.addColorStop(1,col+'00');ctx.fillStyle=g;ctx.fill()}
 
 function renderTiles(){const sc=activeSC();
- const spark=(i)=>{ if(effLive()){const src=i===0?FEED.c5:null;
-   if(i===0&&src&&src.length>2)return src.slice(-70).map(x=>x.c);}
-  return null};
  const t=[['NQ / MNQ',sc.nq,2,(sc.nq-(FEED.levels?FEED.levels.prev:sc.gap[1]))/((FEED.levels?FEED.levels.prev:sc.gap[1])||1)*100],
   ['VXN · NASDAQ VOL',sc.vxn,2,sc.vxnD],['DXY',sc.dxy,2,sc.dxyD],['US 10Y',sc.y10,2,sc.y10D*100]];
  $('#tiles').innerHTML=t.map((x,i)=>{const cls=x[3]>0.001?'up':x[3]<-0.001?'dn':'fl';
   return '<div class="tile d'+(i+1)+'"><div class="sym">'+x[0]+'</div><div class="val">'+fmt(x[1],x[2])+(x[0]==='US 10Y'?'%':'')+'</div><div class="chg '+cls+'">'+(x[3]>0?'▲ +':'▼ ')+fmt(x[3],2)+(x[0]==='US 10Y'?' bp':'%')+'</div><canvas id="sp'+i+'"></canvas></div>'}).join('');
  t.forEach((x,i)=>{const col=x[0].indexOf('VXN')===0?'#e455f7':x[3]>=0?'#3ddc84':'#ff5470';
-  const real=spark(i);
+  const real=(i===0&&effLive()&&FEED.c5.length>2)?FEED.c5.slice(-70).map(x=>x.c):null;
   drawSpark($('#sp'+i),real&&real.length>2?real:genLine(x[1],x[3],70,31+i+seedSalt),col)});
  renderGauge();
 }
@@ -972,8 +1071,9 @@ function renderNews(){const sc=activeSC();
  if(effLive()){const d=(sc.nq-(FEED.levels?FEED.levels.prev:sc.gap[1]))/((FEED.levels?FEED.levels.prev:sc.gap[1])||1)*100;
   items.unshift({t:new Date(FEED.ts*1000).toLocaleTimeString('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}),
    tag:'DATA',imp:'high',txt:FEED.contract+' last '+fmt(sc.nq,2)+' ('+(d>=0?'+':'')+fmt(d,2)+'% vs prior close) · Yahoo delayed feed.',sub:'real quote · '+FEED.c5.length+' candles'});}
+ if(wireLive()){FEED.news.slice(0,4).forEach(n=>{items.push({t:ageStr(n.ts)+' ago',tag:'TECH',imp:n.imp,txt:n.hl,sub:n.src+' · open in Tech News -2'});});}
  items=items.filter(n=>(newsF==='all'||n.imp===newsF||n.tag===newsF)&&n.txt.toLowerCase().includes(newsQ));
- $('#newsList').innerHTML=items.length?items.map((n,i)=>'<div class="news" style="animation-delay:'+(i*.04)+'s"><span class="t">'+n.t+'</span><div class="txt">'+n.txt+'<small>'+n.tag+' · '+n.sub+'</small></div><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span></div>').join(''):'<div class="news"><span class="t">—</span><div class="txt">No items match this filter.</div><span class="imp low">EMPTY</span></div>';
+ $('#newsList').innerHTML=items.length?items.map((n,i)=>'<div class="news" style="animation-delay:'+(i*.04)+'s"><span class="t">'+esc(n.t)+'</span><div class="txt">'+esc(n.txt)+'<small>'+esc(n.tag)+' · '+esc(n.sub)+'</small></div><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span></div>').join(''):'<div class="news"><span class="t">—</span><div class="txt">No items match this filter.</div><span class="imp low">EMPTY</span></div>';
 }
 function renderInter(){const sc=activeSC();
  const rows=[['NQ',sc.nq,(sc.nq-sc.gap[1])/sc.gap[1]*100,1],['ES',sc.im.ES,sc.im.ESd,sc.corr.ES],
@@ -983,54 +1083,70 @@ function renderInter(){const sc=activeSC();
   return '<div class="im"><div class="sym">'+r[0]+'</div><div class="val '+(r[2]>=0?'up':'dn')+'">'+fmt(r[1],r[0]==='BTC'?0:2)+'</div><div class="chg '+(r[2]>=0?'up':'dn')+'" style="font-family:var(--mono);font-size:11px">'+(r[2]>=0?'+':'')+fmt(r[2],2)+'%</div><div class="corr"><div class="bar"><i style="width:'+Math.abs(c)*100+'%;background:'+col+'"></i></div><small>ρ to NQ '+(c>=0?'+':'')+c.toFixed(2)+'</small></div></div>'}).join('');
  $('#regime').innerHTML=sc.regime;
 }
-function techId(i){return S.scenario+':'+i}
+function calcPts(it){const sc=activeSC();
+ const sign=it.sent==='bull'?1:it.sent==='bear'?-1:0;
+ if(!sign)return 0;
+ const w=Math.max(2,...(it.tk||[]).map(tk=>NDXW[tk]||(tk==='NQ'?7:tk==='SEMIS'?6:3)));
+ return Math.round(sc.nq*w/100*((it.strength||1)*0.6)/100)*sign}
+function techItems(){
+ if(wireLive())return FEED.news.map(n=>Object.assign({},n,{pts:calcPts(n),live:true}));
+ return SC[S.scenario].tech.map((n,i)=>Object.assign({},n,{id:'sim:'+S.scenario+':'+i,
+  ts:new Date('2026-12-22T'+n.t+':00-05:00').getTime()/1000,strength:1,live:false}))}
 function contrib(tk){const sc=activeSC();const w=NDXW[tk]||0;const c=sc.watch[tk]?sc.watch[tk][1]:0;
  return Math.round(sc.nq*w/100*c/100)}
 function renderTech(){const sc=activeSC();
  if(lastTechSc!==S.scenario){techTk=null;techSrc='all';lastTechSc=S.scenario}
+ const wl=wireLive();
+ const ws=$('#wireStat');
+ ws.className='wirestat'+(wl?'':' sim');
+ ws.textContent=wl?('LIVE WIRE · '+FEED.news.length+' items · '+ageStr(FEED.newsTs)+' ago'):'SIM CONTEXT · wire unavailable';
  $('#techWatch').innerHTML=Object.keys(sc.watch).map(tk=>{const w=sc.watch[tk];
   return '<div class="wchip'+(techTk===tk?' on':'')+'" data-wtk="'+tk+'"><div class="tk">'+tk+'</div><div class="px">'+fmt(w[0],2)+'</div><div class="cg '+(w[1]>=0?'up':'dn')+'">'+(w[1]>=0?'+':'')+fmt(w[1],1)+'%</div></div>'}).join('');
- const srcs=Array.from(new Set(sc.tech.map(n=>n.src)));
+ let items=techItems();
+ const srcs=Array.from(new Set(items.map(n=>n.src))).sort();
  const sel=$('#techSrc');
- sel.innerHTML='<option value="all">All sources</option>'+srcs.map(s=>'<option value="'+s+'">'+s+'</option>').join('');
+ sel.innerHTML='<option value="all">All sources ('+srcs.length+')</option>'+srcs.map(s=>'<option value="'+esc(s)+'">'+esc(s)+'</option>').join('');
  sel.value=srcs.includes(techSrc)?techSrc:'all';techSrc=sel.value;
- let items=sc.tech.map((n,i)=>Object.assign({id:techId(i),idx:i},n));
  items=items.filter(n=>{
-  if(techTk&&n.tk.indexOf(techTk)<0)return false;
+  if(techTk&&(n.tk||[]).indexOf(techTk)<0)return false;
   if(techSrc!=='all'&&n.src!==techSrc)return false;
+  if(techF==='fresh'&&!(Date.now()/1000-n.ts<86400))return false;
   if(techF==='high'&&n.imp!=='high')return false;
   if(techF==='bull'&&n.sent!=='bull')return false;
   if(techF==='bear'&&n.sent!=='bear')return false;
   if(techF==='saved'&&!saved[n.id])return false;
-  if(techQ&&(n.hl+' '+n.sum+' '+n.tk.join(' ')).toLowerCase().indexOf(techQ)<0)return false;
+  if(techQ&&(n.hl+' '+(n.sum||'')+' '+(n.tk||[]).join(' ')).toLowerCase().indexOf(techQ)<0)return false;
   return true});
  const impR={high:0,med:1,low:2};
- if(techSort==='new')items.sort((a,b)=>b.t.localeCompare(a.t));
- if(techSort==='imp')items.sort((a,b)=>impR[a.imp]-impR[b.imp]||b.t.localeCompare(a.t));
+ if(techSort==='new')items.sort((a,b)=>b.ts-a.ts);
+ if(techSort==='imp')items.sort((a,b)=>impR[a.imp]-impR[b.imp]||b.ts-a.ts);
  if(techSort==='pts')items.sort((a,b)=>Math.abs(b.pts)-Math.abs(a.pts));
- const all=sc.tech;const nb=all.filter(n=>n.sent==='bull').length,nn=all.filter(n=>n.sent==='neut').length,ns=all.filter(n=>n.sent==='bear').length;
+ const all=techItems();const nb=all.filter(n=>n.sent==='bull').length,nn=all.filter(n=>n.sent==='neut').length,ns=all.filter(n=>n.sent==='bear').length;
  const tot=Math.max(1,all.length);
  $('#sentBar').innerHTML='<i class="sb" style="width:'+(nb/tot*100)+'%"></i><i class="sn" style="width:'+(nn/tot*100)+'%"></i><i class="sr" style="width:'+(ns/tot*100)+'%"></i>';
  $('#sentBull').innerHTML='<span class="up">▲ '+nb+' bullish</span>';
  $('#sentNeut').textContent=nn+' neutral';
  $('#sentBear').innerHTML='<span class="dn">'+ns+' bearish ▼</span>';
- const scSaved=Object.keys(saved).filter(k=>k.indexOf(S.scenario+':')===0&&saved[k]).length;
+ const scSaved=Object.keys(saved).filter(k=>saved[k]).length;
  $('#savedCt').textContent=scSaved?('('+scSaved+')'):'';
  let drag=0;Object.keys(sc.watch).forEach(tk=>{drag+=contrib(tk)});
  const dEl=$('#techDrag');dEl.textContent='MEGA-CAP TAPE: '+(drag>=0?'+':'')+drag+' pts NQ';
  dEl.style.color=drag>=0?'var(--bull)':'var(--bear)';
+ const now=Date.now()/1000;
  $('#techList').innerHTML=items.length?items.map((n,i)=>{
   const pcls=n.pts>0?'pos':n.pts<0?'neg':'zero';
   const scls=n.sent==='bull'?'bull':n.sent==='bear'?'bear':'neut';
   const stxt=n.sent==='bull'?'BULL':n.sent==='bear'?'BEAR':'NEUT';
-  return '<div class="tcard" style="animation-delay:'+(i*.04)+'s"><div class="th"><span class="tt">'+n.t+'</span><div class="hl">'+n.hl+'</div><button class="star'+(saved[n.id]?' on':'')+'" data-star="'+n.id+'" title="Save headline">'+(saved[n.id]?'★':'☆')+'</button></div><div class="sum">'+n.sum+'</div><div class="meta"><span class="src">'+n.src+'</span><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span><span class="sbadge '+scls+'">'+stxt+'</span><span class="pts '+pcls+'">'+(n.pts>0?'+':'')+n.pts+' pts NQ</span>'+n.tk.map(tk=>'<button class="tkchip" data-tk="'+tk+'">'+tk+'</button>').join('')+'</div></div>'}).join('')
- :'<div class="tcard"><div class="th"><span class="tt">—</span><div class="hl">No headlines match this filter.</div></div><div class="sum">Clear a chip, the ticker, or the search.</div></div>';
+  const fresh=n.live&&(now-n.ts<6*3600);
+  const link=n.link||'';
+  return '<div class="tcard'+(fresh?' fresh':'')+'" style="animation-delay:'+Math.min(i*.03,.4)+'s"><div class="th"><span class="tt">'+ageStr(n.ts)+' ago</span><div class="hl" data-link="'+esc(link)+'">'+esc(n.hl)+(link?'<span class="ext">↗</span>':'')+'</div><button class="star'+(saved[n.id]?' on':'')+'" data-star="'+esc(n.id)+'" title="Save headline">'+(saved[n.id]?'★':'☆')+'</button></div><div class="sum">'+esc(n.sum||'')+'</div><div class="meta"><span class="src">'+esc(n.src)+'</span><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span><span class="sbadge '+scls+'">'+stxt+(n.live?' · AUTO':'')+'</span><span class="pts '+pcls+'">'+(n.pts>0?'+':'')+n.pts+' pts NQ est</span>'+(n.tk||[]).map(tk=>'<button class="tkchip" data-tk="'+esc(tk)+'">'+esc(tk)+'</button>').join('')+'</div></div>'}).join('')
+ :'<div class="tcard"><div class="th"><span class="tt">—</span><div class="hl">No headlines match this filter.</div></div><div class="sum">Clear a chip, the ticker, or the search — or hit “Refresh feed + wire” above.</div></div>';
  const rows=Object.keys(NDXW).map(tk=>({tk,w:NDXW[tk],c:sc.watch[tk][1],p:contrib(tk)}));
  const mx=Math.max(1,...rows.map(r=>Math.abs(r.p)));
  rows.sort((a,b)=>a.p-b.p);
  $('#techWeights').innerHTML=rows.map(r=>'<div class="wrow"><span style="color:var(--cyan)">'+r.tk+'</span><span style="color:var(--dim)">'+fmt(r.w,1)+'%</span><span class="'+(r.c>=0?'up':'dn')+'">'+(r.c>=0?'+':'')+fmt(r.c,1)+'%</span><span class="bar"><i style="width:'+(Math.abs(r.p)/mx*100)+'%;background:'+(r.p>=0?'var(--bull)':'var(--bear)')+'"></i></span><span class="pp '+(r.p>=0?'up':'dn')+'">'+(r.p>=0?'+':'')+r.p+' pts</span></div>').join('');
  const worst=rows[0],best=rows[rows.length-1];
- $('#techNote').innerHTML='<b>DESK READ:</b> '+worst.tk+' biggest drag ('+worst.p+' pts), '+best.tk+' biggest lift ('+(best.p>=0?'+':'')+best.p+' pts). Net ≈ '+(drag>=0?'+':'')+drag+' pts on NQ — '+(drag<0?'tech tape confirms downside; retests, not chases.':'tech tape lifting; do not fade strength.')+(effLive()?' <b>Quotes live (delayed).</b>':' <b>Quotes sim context.</b>');
+ $('#techNote').innerHTML='<b>DESK READ:</b> '+worst.tk+' biggest drag ('+worst.p+' pts), '+best.tk+' biggest lift ('+(best.p>=0?'+':'')+best.p+' pts). Net ≈ '+(drag>=0?'+':'')+drag+' pts on NQ — '+(drag<0?'tech tape confirms downside; retests, not chases.':'tech tape lifting; do not fade strength.')+(wl?' <b>Headlines live via RSS; sentiment/impact/pts are keyword estimates — read the article before acting.</b>':' <b>Sim context only — wire unreachable.</b>');
 }
 function fmtTime(m){const h=Math.floor(m/60),mm=m%60;return String(h).padStart(2,'0')+':'+String(mm).padStart(2,'0')}
 function renderRisk(){$('#stopIn').value=S.stop;$('#ctIn').value=S.ct;$('#pnlIn').value=S.pnl;
@@ -1056,7 +1172,7 @@ function ping(f){if(!S.sound)return;try{audio=audio||new (window.AudioContext||w
  g.gain.setValueAtTime(.0001,audio.currentTime);g.gain.exponentialRampToValueAtTime(.08,audio.currentTime+.02);
  g.gain.exponentialRampToValueAtTime(.0001,audio.currentTime+.25);
  o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.3)}catch(e){}}
-function toast(msg,undo){const t=document.createElement('div');t.className='toast';t.innerHTML='<span>'+msg+'</span>';
+function toast(msg,undo){const t=document.createElement('div');t.className='toast';t.innerHTML='<span>'+esc(msg)+'</span>';
  if(undo){const b=document.createElement('button');b.textContent='UNDO';b.onclick=function(){undo();t.remove()};t.appendChild(b)}
  $('#toasts').appendChild(t);setTimeout(function(){t.remove()},4200)}
 function download(name,url){try{const a=document.createElement('a');a.download=name;a.href=url;a.rel='noopener';
@@ -1098,7 +1214,7 @@ $('#pnlUp').onclick=()=>{S.pnl+=25;renderRisk();renderVerdict();persist()};
 $('#pnlIn').onchange=e=>{S.pnl=+e.target.value||0;renderRisk();renderVerdict();persist()};
 $('#b0').onclick=()=>{S.bullets[0]=!S.bullets[0];renderRisk();renderVerdict();persist();ping(440)};
 $('#b1').onclick=()=>{S.bullets[1]=!S.bullets[1];renderRisk();renderVerdict();persist();ping(440)};
-$('#soundBtn').onclick=()=>{S.sound=!S.sound;$('#soundBtn').textContent=S.sound?'🔊':'';persist();if(S.sound)ping(660)};
+$('#soundBtn').onclick=()=>{S.sound=!S.sound;$('#soundBtn').textContent=S.sound?'🔊':'🔇';persist();if(S.sound)ping(660)};
 $('#resetBtn').onclick=()=>{undoSnap=JSON.parse(JSON.stringify(S));const savedSnap=JSON.parse(JSON.stringify(saved));
  S=Object.assign({},DEF,{bullets:[false,false]});saved={};syncInputs();syncScen();update(true);
  toast('Reset to defaults',function(){S=undoSnap;saved=savedSnap;syncInputs();syncScen();update(true)})};
@@ -1106,11 +1222,12 @@ $('#randBtn').onclick=()=>{const ks=Object.keys(SC);S.scenario=ks[Math.floor(Mat
  S.spike=+(2+Math.random()*8).toFixed(1);S.extreme=Math.round(24+Math.random()*12);
  syncInputs();syncScen();update(true);ping(600);toast('Shuffled: '+SC[S.scenario].label)};
 $('#pngBtn').onclick=()=>{download('NQ_'+(effLive()?FEED.contract:'sim')+'_'+S.tf+'.png',$('#nqChart').toDataURL('image/png'));toast('Chart PNG exported')};
-$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
+$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},wire:{ok:wireLive(),items:FEED.news.length,ts:FEED.newsTs},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
  download('nq_snapshot.json',URL.createObjectURL(blob));toast('Snapshot JSON exported')};
 $$('.tab').forEach(t=>t.onclick=()=>{$$('.tab').forEach(x=>x.classList.toggle('on',x===t));
  ['macro','news','tech','inter'].forEach(k=>$('#tab-'+k).hidden=k!==t.dataset.tab);
- if(t.dataset.tab==='macro')requestAnimationFrame(drawMain)});
+ if(t.dataset.tab==='macro')requestAnimationFrame(drawMain);
+ if(t.dataset.tab==='tech')renderTech()});
 $$('.chip[data-f]').forEach(c=>c.onclick=()=>{newsF=c.dataset.f;$$('.chip[data-f]').forEach(x=>x.classList.toggle('on',x===c));renderNews()});
 $('#newsSearch').oninput=e=>{newsQ=e.target.value.toLowerCase();renderNews()};
 $$('.chip[data-tf]').forEach(c=>c.onclick=()=>{techF=c.dataset.tf;$$('.chip[data-tf]').forEach(x=>x.classList.toggle('on',x===c));renderTech()});
@@ -1126,7 +1243,9 @@ $('#techList').addEventListener('click',e=>{
  const st=e.target.closest('[data-star]');
  if(st){const id=st.dataset.star;saved[id]=!saved[id];renderTech();persist();ping(saved[id]?880:440);return}
  const tk=e.target.closest('[data-tk]');
- if(tk){techTk=techTk===tk.dataset.tk?null:tk.dataset.tk;renderTech();ping(700)}});
+ if(tk){techTk=techTk===tk.dataset.tk?null:tk.dataset.tk;renderTech();ping(700);return}
+ const hl=e.target.closest('[data-link]');
+ if(hl&&hl.dataset.link){window.open(hl.dataset.link,'_blank','noopener');ping(760)}});
 const wrap=$('#chartWrap');
 wrap.addEventListener('pointermove',e=>{const r=wrap.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top};drawMain()});
 wrap.addEventListener('pointerleave',()=>{mouse=null;drawMain()});
@@ -1138,13 +1257,12 @@ function syncInputs(){$('#modeSel').value=S.mode;$('#spikeR').value=S.spike;$('#
  $('#tvolR').value=S.tvol;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×';$('#soundBtn').textContent=S.sound?'🔊':'🔇'}
 new ResizeObserver(()=>{drawMain();renderTiles()}).observe(wrap);
 
-/* feed bridge: same-origin pump + postMessage fallback + boot read */
 function intake(p){onFeed(p)}
 try{if(window.parent&&window.parent.__NQ_PAYLOAD)intake(window.parent.__NQ_PAYLOAD)}catch(e){}
 try{window.parent.addEventListener('nqfeed',e=>intake(e.detail))}catch(e){}
 window.addEventListener('message',e=>{if(e.data&&e.data.type==='nqfeed')intake(e.data.payload)});
 
-let lastT=performance.now();
+let lastT=performance.now(),wireTick=0;
 setInterval(()=>{const now=performance.now();let dt=clamp((now-lastT)/1000,0,.5);lastT=now;
  if(!effLive()&&S.live){doTick(dt*S.speed);
   const L=getLive();const price=L.f.c;
@@ -1155,6 +1273,7 @@ setInterval(()=>{const now=performance.now();let dt=clamp((now-lastT)/1000,0,.5)
   $('#barCd').innerHTML='next poll <b>'+Math.ceil(rem)+'s</b>';}
  else{const L=liveStore[liveKey()];$('#barCd').innerHTML='sim bar <b>'+Math.max(0,barSec()-L.el).toFixed(0)+'s</b>';}
  renderFeedLines();
+ wireTick++;if(wireTick%30===0&&!$('#tab-tech').hidden)renderTech();
 },1000);
 syncInputs();syncScen();update(true);
 })();
@@ -1174,15 +1293,13 @@ def _pump(payload):
     )
 
 
-payload = build_payload(contract, int(poll))
-
 if hasattr(st, "fragment"):
     @st.fragment(run_every=int(poll))
     def _feed_fragment():
         _pump(build_payload(contract, int(poll)))
     _feed_fragment()
 else:
-    _pump(payload)
+    _pump(build_payload(contract, int(poll)))
 
 components.html(HTML, height=2100, scrolling=True)
 
