@@ -1,7 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v3.2 "TRUE TAPE"
+NQ COMMAND · Haroon — v3.3 "TRUE TAPE + NEWS DECODER"
 Streamlit entry point: app.py
+
+v3.3 adds the NEWS DECODER on top of v3.2:
+  * Forex Factory calendar JSON (180s cache, rate-limit safe): today's USD
+    events with actual / forecast / previous and IN LINE / BEAT / MISS tags.
+  * AI interpretation fires ONCE per print (cached in session state).
+    Optional: put OPENAI_API_KEY in .streamlit/secrets.toml — everything
+    else works without a key. Context only, never an entry signal.
+  * Hard NEWS LOCKOUT wired into the verdict: High-impact release ±10 min
+    on the session clock = STAND ASIDE (no off toggle, like your DLL).
+    Medium/Low releases within ±5 min show a warn chip (e.g. New Home
+    Sales at 10:00 = guard-lift collision).
 
 v3.2 fixes the FAKE intermarket cards: GOLD/BTC/ES/CRUDE were hardcoded sim
 constants (GC 2748.2, BTC 97420) and the rho bars were typed-in numbers.
@@ -20,6 +31,7 @@ constants (GC 2748.2, BTC 97420) and the rho bars were typed-in numbers.
 import email.utils
 import hashlib
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -227,6 +239,122 @@ def build_news():
     return {"ok": bool(items), "items": items, "ts": time.time(), "errs": errs[:4]}
 
 
+# ===================== v3.3 NEWS DECODER (calendar + AI) =====================
+
+FF_CAL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+
+
+def _cal_num(s):
+    if not s:
+        return None
+    s = str(s).strip().replace(",", "")
+    mult = {"K": 1e3, "M": 1e6, "B": 1e9}
+    try:
+        if s and s[-1] in mult:
+            return float(s[:-1]) * mult[s[-1]]
+        return float(s.replace("%", ""))
+    except ValueError:
+        return None
+
+
+def _cal_tag(e):
+    a, f = _cal_num(e.get("actual")), _cal_num(e.get("forecast"))
+    if a is None:
+        return "PENDING"
+    if f is None or f == 0:
+        return "RELEASED"
+    d = (a - f) / abs(f)
+    return "IN LINE" if abs(d) < 0.10 else ("BEAT" if d > 0 else "MISS")
+
+
+@st.cache_data(ttl=180, show_spinner=False)   # FF allows 2 pulls / 5 min — 180s is safe
+def build_calendar():
+    req = urllib.request.Request(FF_CAL, headers=UA)
+    with urllib.request.urlopen(req, timeout=9) as r:
+        raw = json.load(r)
+    et = time.gmtime(time.time() - 18000)     # same EST convention as _dkey()
+    today = time.strftime("%Y-%m-%d", et)
+    events = []
+    for e in raw:
+        if e.get("country") != "USD" or e.get("impact") == "Holiday":
+            continue
+        d = e.get("date", "")
+        if d[:10] != today:
+            continue
+        events.append({"min": int(d[11:13]) * 60 + int(d[14:16]), "date": d[:10],
+                       "title": e.get("title", ""), "impact": e.get("impact", "Low"),
+                       "actual": e.get("actual", ""), "forecast": e.get("forecast", ""),
+                       "previous": e.get("previous", ""), "tag": _cal_tag(e)})
+    events.sort(key=lambda x: x["min"])
+    return {"ok": True, "today": today, "now": et.tm_hour * 60 + et.tm_min,
+            "events": events, "ts": time.time()}
+
+
+SYSTEM_CAL = (
+    "You are NEWS DECODER inside NQ COMMAND, Haroon's NQ/MNQ futures dashboard "
+    "(5m chart, 20/200 MA, mean-reversion-only regime). HARD RULES override everything: "
+    "no entries before 10:00 ET; max 2 trades/day; $500 daily loss limit; $750 daily "
+    "profit stop; 1 MNQ if structural stop > 25 pts; high-impact releases = stand aside "
+    "+/-10 min. Input: released US data (actual/forecast/previous), pending events, "
+    "delayed macro (VXN, DXY, 10Y). Reply in max 6 short lines: 1) what the data says "
+    "(inflation/growth/labor; flag prior revisions - a beat driven by revisions is not a "
+    "real surprise), 2) likely 10Y/DXY/VXN reaction, 3) NQ read + chop risk (his prices "
+    "are delayed 10-15m), 4) rule-based action; if a release lands at 10:00 say 'let the "
+    "first 5m candle close'; flag holiday-thin liquidity when relevant. If everything is "
+    "in line: 'no edge from the print itself'. Context only - NEVER give entry signals."
+)
+
+
+def _llm(messages):
+    key = None
+    try:
+        key = st.secrets.get("OPENAI_API_KEY")
+    except Exception:
+        pass
+    key = key or os.environ.get("OPENAI_API_KEY")
+    if not key:
+        return None
+    body = json.dumps({"model": "gpt-4o-mini", "temperature": 0.2,
+                       "max_tokens": 220, "messages": messages}).encode()
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions", data=body,
+        headers={**UA, "Authorization": "Bearer " + key,
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)["choices"][0]["message"]["content"].strip()
+
+
+def calendar_ai(cal, payload):
+    try:
+        evs = [e for e in (cal.get("events") or []) if e.get("actual")]
+        if not evs:
+            return None
+        sig = cal.get("today", "") + "|" + "|".join(
+            e["title"] + ":" + e["actual"] for e in evs)
+        store = st.session_state.setdefault("_calai", {})
+        if sig in store:                      # fires ONCE per print, not per poll
+            return store[sig]
+        macro = {}
+        for k in ("vxn", "dxy", "y10"):
+            q = payload.get(k) or {}
+            if q.get("ok"):
+                macro[k] = {"last": q.get("last"), "chg_pct": q.get("chg")}
+        n = cal.get("now", 0)
+        ctx = {"released": evs,
+               "pending_today": [e for e in cal["events"] if not e.get("actual")],
+               "macro_delayed_10_15m": macro,
+               "session_clock_et": f"{n // 60:02d}:{n % 60:02d}"}
+        txt = _llm([{"role": "system", "content": SYSTEM_CAL},
+                    {"role": "user", "content": json.dumps(ctx)}])
+        if txt:
+            store[sig] = txt
+        return txt
+    except Exception:
+        return None
+
+# =================== end v3.3 NEWS DECODER ===================
+
+
 @st.cache_data(ttl=20, show_spinner=False)
 def build_payload(contract: str, poll: int):
     jobs = {
@@ -239,6 +367,7 @@ def build_payload(contract: str, poll: int):
         "gc": lambda: _im("GC=F"),
         "cl": lambda: _im("CL=F"),
         "btc": lambda: _im("BTC-USD"),
+        "cal": build_calendar,
     }
     for w in WATCH:
         jobs["w_" + w] = lambda w=w: _quote(w)
@@ -283,14 +412,14 @@ with st.container():
     if c3.button("⟳ Refresh feed + wire"):
         build_payload.clear()
         build_news.clear()
-    c4.caption("Prices: Yahoo delayed ~10–15m · NQ/VXN/DXY/10Y + ES/GC/CL/BTC live · ρ = 60d daily returns · Wire: RSS 180s")
+    c4.caption("Prices: Yahoo delayed ~10–15m · NQ/VXN/DXY/10Y + ES/GC/CL/BTC live · ρ = 60d daily returns · Wire: RSS 180s · Cal: FF 180s")
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NQ COMMAND · Haroon — True Tape</title>
+<title>NQ COMMAND · Haroon — True Tape + News Decoder</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -320,7 +449,7 @@ body{background:var(--bg0);color:var(--ink);font-family:var(--disp);font-size:15
   animation:drift 26s ease-in-out infinite alternate}
 @keyframes drift{from{transform:translate(-2%,-1%) rotate(0deg)}to{transform:translate(2%,2%) rotate(3deg)}}
 .grain{position:fixed;inset:0;z-index:-1;opacity:.05;pointer-events:none;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E")}
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E")}
 .topbar{position:fixed;top:0;left:0;right:0;z-index:50;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
   padding:10px 20px;background:rgba(8,12,22,.86);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
 .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:.4px}
@@ -536,7 +665,7 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
   <div class="logo">
     <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-    NQ&nbsp;COMMAND <small>/ HAROON · v3.2 TRUE-TAPE</small>
+    NQ&nbsp;COMMAND <small>/ HAROON · v3.3 TRUE-TAPE + DECODER</small>
   </div>
   <span class="pill" id="sessionPill">—</span>
   <span class="clock" id="clock">—</span>
@@ -606,13 +735,19 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
             <ul>
               <li><b>Tier 2:</b> shorts on retests only — 1 MNQ, 25-pt stops, no market orders at the lows.</li>
               <li><b>Tier 3:</b> the old "do not short" message, correctly reserved for capitulation.</li>
-              <li><b>Overrides:</b> pre-10:00 lock, $500 DLL / $750 DTP, 2-bullet cap.</li>
+              <li><b>Overrides:</b> pre-10:00 lock, $500 DLL / $750 DTP, 2-bullet cap, red-folder NEWS LOCKOUT.</li>
             </ul>
           </div>
         </div>
       </section>
 
       <section id="tab-news" hidden>
+        <div class="card d1" style="margin-bottom:14px">
+          <h3><span class="dot" style="background:var(--gold);box-shadow:0 0 8px var(--gold)"></span> Data Desk · Econ Calendar + AI Decoder
+            <span class="wirestat sim" id="calStat">…</span></h3>
+          <div class="newslist" id="calList" style="max-height:300px"></div>
+          <div class="regime" id="calAi" style="margin-top:12px"></div>
+        </div>
         <div class="card d1">
           <h3><span class="dot"></span> Session Feed</h3>
           <div class="newsctl">
@@ -679,6 +814,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
           <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F (COMEX gold — same price as MGC), CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. Intermarket ρ = Pearson on ~60 daily returns.</span></div>
           <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h window) and CNBC Tech RSS, deduped, 180s cache. Sentiment/impact auto-tagged from keywords — verify before trading.</span></div>
           <div class="st"><span class="n">3</span><span><b>Pump.</b> A 0-px fragment posts both into this iframe every poll; your sliders and saved headlines survive.</span></div>
+          <div class="st"><span class="n">4</span><span><b>Calendar + Decoder.</b> Forex Factory JSON (180s cache): actual vs forecast tags. AI read fires once per print (OPENAI_API_KEY in .streamlit/secrets.toml — optional). High-impact ±10 min = hard NEWS LOCKOUT in the verdict.</span></div>
           <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → labelled SIM CONTEXT. Prices down → labelled SIM TAPE. Never a dead panel — and never an unlabelled fake price.</span></div>
         </div>
         <div class="feedlines" id="feedLines"></div>
@@ -748,7 +884,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       </div>
     </aside>
   </div>
-  <footer>PRICES: YAHOO DELAYED ~10–15M (NQ · VXN · DXY · 10Y · ES · GC · CL · BTC) · ρ = 60D DAILY RETURNS · WIRE: GOOGLE NEWS + CNBC RSS (180s) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
+  <footer>PRICES: YAHOO DELAYED ~10–15M (NQ · VXN · DXY · 10Y · ES · GC · CL · BTC) · ρ = 60D DAILY RETURNS · WIRE: GOOGLE NEWS + CNBC RSS (180s) · CAL: FOREX FACTORY JSON (180s) · AI DECODER: CONTEXT ONLY · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
 </div>
 <div class="toasts" id="toasts"></div>
 
@@ -772,7 +908,7 @@ function persist(){try{localStorage.setItem(LS,JSON.stringify({S:S,saved:saved})
 let seedSalt=0,lastTier=null,audio=null,undoSnap=null;
 let techF='all',techQ='',techTk=null,techSort='new',techSrc='all',lastTechSc=null;
 let liveStore={},lastLivePrice=null,tickFlash=0;
-let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},im:{},corr:{},errs:[],levels:null,news:[],newsTs:0,newsErrs:[]};
+let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},im:{},corr:{},errs:[],levels:null,news:[],newsTs:0,newsErrs:[],cal:null,calai:null};
 
 const NDXW={NVDA:8.4,AAPL:8.8,MSFT:7.9,AMZN:5.2,GOOGL:5.0,META:4.6,TSLA:3.1,AVGO:3.4};
 
@@ -877,6 +1013,7 @@ function onFeed(p){if(!p)return;
  [['es','ES'],['gc','GC'],['cl','CL'],['btc','BTC']].forEach(pr=>{const q=p[pr[0]];
   if(q&&q.ok&&q.last!=null){FEED.im[pr[1]]=q.last;FEED.im[pr[1]+'d']=q.chg||0}});
  if(p.news){FEED.news=p.news.ok?p.news.items:[];FEED.newsTs=p.news.ts||0;FEED.newsErrs=p.news.errs||[];}
+ FEED.cal=(p.cal&&p.cal.ok)?p.cal:null;FEED.calai=p.calai||null;
  FEED.ok=!!(S.useFeed&&FEED.c5.length>10&&FEED.price);
  FEED.levels=computeLevels();
  lastLivePrice=null;cache={};
@@ -899,6 +1036,7 @@ function renderFeedLines(){const el=$('#feedLines');const live=effLive();
  const age=Math.max(0,Math.round(Date.now()/1000-FEED.ts));
  let h='<span class="'+(live?'ok':'bad')+'">'+(live?'● PRICES LIVE · '+FEED.contract+' · '+FEED.c5.length+'×5m · '+age+'s ago':'● SIM TAPE · prices unavailable/disabled')+'</span>';
  h+='<span class="'+(wireLive()?'ok':'bad')+'">'+(wireLive()?'● WIRE LIVE · '+FEED.news.length+' headlines · '+ageStr(FEED.newsTs)+' ago':'● WIRE DOWN · sim context shown')+'</span>';
+ h+='<span class="'+(FEED.cal?'ok':'bad')+'">'+(FEED.cal?'● CAL LIVE · '+FEED.cal.events.length+' USD events · '+ageStr(FEED.cal.ts)+' ago':'● CAL DOWN · FF feed unavailable')+'</span>';
  h+='<span class="'+(FEED.macro.vxn!=null?'ok':'bad')+'">^VXN '+(FEED.macro.vxn!=null?fmt(FEED.macro.vxn,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.dxy!=null?'ok':'bad')+'">DXY '+(FEED.macro.dxy!=null?fmt(FEED.macro.dxy,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.y10!=null?'ok':'bad')+'">10Y '+(FEED.macro.y10!=null?fmt(FEED.macro.y10,2)+'%':'—')+'</span>';
@@ -958,6 +1096,16 @@ function series(){const live=effLive();const key=(live?'L':'S')+'|'+S.scenario+'
  const out={c:full.slice(st),m20:m20.slice(st),m200:m200.slice(st),vw:vw.slice(st),tfMin};
  cache[key]=out;return out}
 
+/* ---------- v3.3 calendar helpers ---------- */
+function calEvents(){return (FEED.cal&&FEED.cal.events)||[]}
+function newsLock(){const c=FEED.cal;if(!c)return null;
+ return calEvents().find(e=>e.impact==='High'&&e.date===c.today&&Math.abs(S.simMin-e.min)<=10)||null}
+function newsWarn(){const c=FEED.cal;if(!c)return null;
+ return calEvents().find(e=>e.impact!=='High'&&e.date===c.today&&Math.abs(S.simMin-e.min)<=5)||null}
+function nextRelease(){const c=FEED.cal;if(!c)return null;
+ return calEvents().filter(e=>e.date===c.today&&e.impact!=='Low'&&e.min>S.simMin)
+  .sort((a,b)=>a.min-b.min)[0]||null}
+
 function engine(){const sc=activeSC(),v=sc.vxn,d=sc.vxnD;
  const squeeze=sc.y10D<0&&sc.dxyD<0;
  const nearLow=sc.nq<sc.low+(sc.gap[0]-sc.low)*.3;
@@ -980,6 +1128,10 @@ function verdict(){const e=engine(),sc=e.sc;const T=[];
  else if(pre){color='var(--amber)';icon='⏳';title='PRE-10:00 LOCK — OBSERVE ONLY';
   body='No trades before 10:00 AM EST. The 9:30 fakeout and 10:00 data live inside this window. Mark levels, touch nothing.';
   shortP='LOCKED';longP='LOCKED';T.push(['warn','clock '+fmtTime(S.simMin)+' < 10:00']);}
+ else if(newsLock()){const ne=newsLock();
+  color='var(--bear)';icon='🔒';title='NEWS LOCKOUT — '+ne.title.toUpperCase()+' '+fmtTime(ne.min)+' ET';
+  body='Red-folder release inside ±10 min. Spreads widen, stops slip, fills lie. Hard rule like your DLL — no entries until '+fmtTime(ne.min+10)+'. Watch the reaction, trade the structure after.';
+  shortP='STAND ASIDE';longP='STAND ASIDE';T.push(['block','high-impact window ±10m']);}
  else if(S.mode==='legacy'){
   if(e.d>5){color='var(--bear)';icon='🚨';title='VXN SPIKING (+'+fmt(e.d,2)+'%) — Extreme fear surging. Do not short NQ.';
    body='LEGACY BLANKET RULE (the bug): one Δ% threshold, no level check, no context. Switch to Fixed mode.';
@@ -1012,6 +1164,8 @@ function verdict(){const e=engine(),sc=e.sc;const T=[];
   if(e.squeeze)T.push(['warn','yields↓ + DXY↓ → squeeze risk']);
   if(e.nearLow)T.push(['warn','near session low → extension filter ON']);
   if(S.meanRev)T.push(['info','mean-reversion weeks: prefer reclaim longs']);
+  const nw=newsWarn();if(nw)T.push(['warn',nw.title+' '+fmtTime(nw.min)+' — let the candle close']);
+  const nx=nextRelease();if(nx)T.push(['info','next: '+nx.title+' '+fmtTime(nx.min)]);
   if(spent)T.push(['block','2 bullets spent → observe only']);
   T.push([effLive()?'ok':'warn',effLive()?'prices: LIVE delayed':'prices: SIM fallback']);
   T.push([wireLive()?'ok':'warn',wireLive()?'wire: LIVE headlines':'wire: SIM context']);
@@ -1143,6 +1297,21 @@ function renderNews(){const sc=activeSC();
  items=items.filter(n=>(newsF==='all'||n.imp===newsF||n.tag===newsF)&&n.txt.toLowerCase().includes(newsQ));
  $('#newsList').innerHTML=items.length?items.map((n,i)=>'<div class="news" style="animation-delay:'+(i*.04)+'s"><span class="t">'+esc(n.t)+'</span><div class="txt">'+esc(n.txt)+'<small>'+esc(n.tag)+' · '+esc(n.sub)+'</small></div><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span></div>').join(''):'<div class="news"><span class="t">—</span><div class="txt">No items match this filter.</div><span class="imp low">EMPTY</span></div>';
 }
+function renderCal(){const el=$('#calList');if(!el)return;
+ const c=FEED.cal,cst=$('#calStat'),ai=$('#calAi');
+ if(!c||!c.events.length){cst.className='wirestat sim';cst.textContent='CAL DOWN';
+  el.innerHTML='<div class="news"><span class="t">—</span><div class="txt">Calendar feed unavailable (FF allows 2 pulls / 5 min — retries automatically).</div><span class="imp low">OFF</span></div>';
+  ai.innerHTML='';return}
+ cst.className='wirestat';cst.textContent='CAL LIVE · FOREX FACTORY · '+ageStr(c.ts)+' AGO';
+ el.innerHTML=c.events.map(e=>{const ic=e.impact==='High'?'high':e.impact==='Medium'?'med':'low';
+  return '<div class="news"><span class="t">'+fmtTime(e.min)+'</span><div class="txt">'+esc(e.title)
+   +'<small>A '+(e.actual?esc(e.actual):'—')+' · F '+esc(e.forecast||'—')+' · P '+esc(e.previous||'—')
+   +' · '+esc(e.tag)+'</small></div><span class="imp '+ic+'">'+e.impact.toUpperCase()+'</span></div>'}).join('');
+ ai.innerHTML=FEED.calai
+  ?'<b>🧠 AI DECODER · CONTEXT, NOT A SIGNAL:</b><br>'+esc(FEED.calai).replace(/\n/g,'<br>')
+  :'<b>🧠 AI DECODER:</b> '+(c.events.some(e=>e.actual)
+    ?'numbers are in — interpretation pending (check OPENAI_API_KEY in .streamlit/secrets.toml).'
+    :'armed — fires once when the first actual lands. Numbers + tags above work without a key.');}
 function renderInter(){const sc=activeSC();const live=effLive();
  const prev=(FEED.levels?FEED.levels.prev:sc.gap[1])||1;
  const rows=[['NQ',sc.nq,(sc.nq-prev)/prev*100,1,null],['ES',sc.im.ES,sc.im.ESd,sc.corr.ES,'ES'],
@@ -1251,7 +1420,7 @@ function toast(msg,undo){const t=document.createElement('div');t.className='toas
  $('#toasts').appendChild(t);setTimeout(function(){t.remove()},4200)}
 function download(name,url){try{const a=document.createElement('a');a.download=name;a.href=url;a.rel='noopener';
  document.body.appendChild(a);a.click();a.remove();}catch(e){try{window.open(url,'_blank')}catch(e2){}}}
-function update(regen){if(regen)cache={};renderVerdict();renderTiles();drawMain();renderNews();renderTech();renderInter();renderRisk();renderSession();renderFeedLines();$('#tfLabel').textContent=S.tf==='D'?'Daily':S.tf;persist()}
+function update(regen){if(regen)cache={};renderVerdict();renderTiles();drawMain();renderNews();renderCal();renderTech();renderInter();renderRisk();renderSession();renderFeedLines();$('#tfLabel').textContent=S.tf==='D'?'Daily':S.tf;persist()}
 
 const scenWrap=$('#scenBtns');
 Object.keys(SC).forEach(k=>{const b=document.createElement('button');b.textContent=SC[k].label;b.dataset.k=k;
@@ -1296,11 +1465,12 @@ $('#randBtn').onclick=()=>{const ks=Object.keys(SC);S.scenario=ks[Math.floor(Mat
  S.spike=+(2+Math.random()*8).toFixed(1);S.extreme=Math.round(24+Math.random()*12);
  syncInputs();syncScen();update(true);ping(600);toast('Shuffled: '+SC[S.scenario].label)};
 $('#pngBtn').onclick=()=>{download('NQ_'+(effLive()?FEED.contract:'sim')+'_'+S.tf+'.png',$('#nqChart').toDataURL('image/png'));toast('Chart PNG exported')};
-$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},wire:{ok:wireLive(),items:FEED.news.length,ts:FEED.newsTs},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
+$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},wire:{ok:wireLive(),items:FEED.news.length,ts:FEED.newsTs},cal:{ok:!!FEED.cal,events:FEED.cal?FEED.cal.events.length:0,ai:!!FEED.calai},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
  download('nq_snapshot.json',URL.createObjectURL(blob));toast('Snapshot JSON exported')};
 $$('.tab').forEach(t=>t.onclick=()=>{$$('.tab').forEach(x=>x.classList.toggle('on',x===t));
  ['macro','news','tech','inter'].forEach(k=>$('#tab-'+k).hidden=k!==t.dataset.tab);
  if(t.dataset.tab==='macro')requestAnimationFrame(drawMain);
+ if(t.dataset.tab==='news')renderCal();
  if(t.dataset.tab==='tech')renderTech()});
 $$('.chip[data-f]').forEach(c=>c.onclick=()=>{newsF=c.dataset.f;$$('.chip[data-f]').forEach(x=>x.classList.toggle('on',x===c));renderNews()});
 $('#newsSearch').oninput=e=>{newsQ=e.target.value.toLowerCase();renderNews()};
@@ -1348,6 +1518,7 @@ setInterval(()=>{const now=performance.now();let dt=clamp((now-lastT)/1000,0,.5)
  else{const L=liveStore[liveKey()];$('#barCd').innerHTML='sim bar <b>'+Math.max(0,barSec()-L.el).toFixed(0)+'s</b>';}
  renderFeedLines();
  wireTick++;if(wireTick%30===0&&!$('#tab-tech').hidden)renderTech();
+ if(wireTick%15===0){renderCal();renderVerdict();}
 },1000);
 syncInputs();syncScen();update(true);
 })();
@@ -1367,13 +1538,19 @@ def _pump(payload):
     )
 
 
+def _pump_full():
+    p = dict(build_payload(contract, int(poll)))
+    p["calai"] = calendar_ai(p.get("cal") or {}, p)
+    _pump(p)
+
+
 if hasattr(st, "fragment"):
     @st.fragment(run_every=int(poll))
     def _feed_fragment():
-        _pump(build_payload(contract, int(poll)))
+        _pump_full()
     _feed_fragment()
 else:
-    _pump(build_payload(contract, int(poll)))
+    _pump_full()
 
 components.html(HTML, height=2100, scrolling=True)
 
