@@ -1,9 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v3.3 "TRUE TAPE + NEWS DECODER"
+NQ COMMAND · Haroon — v3.4 "TRUE TAPE + LIVE REGIME"
 Streamlit entry point: app.py
 
-v3.3 adds the NEWS DECODER on top of v3.2:
+v3.4 fixes the last static leak: the Intermarket regime paragraph was a
+hardcoded scenario string even in live mode. It is now COMPUTED every poll
+from the live inputs (NQ vs prior close, VXN level/Δ, DXY, 10Y bp, ES/GC/CL/
+BTC deltas, ρ60d) with a timestamp + evidence chips — rules-based, not AI.
+Falls back to the labelled sim scenario text only when the feed is down.
+Session Feed in live mode now shows only real items: live quote, Forex
+Factory calendar releases, and wire headlines (scenario news = sim only).
+
+v3.3 adds the NEWS DECODER:
   * Forex Factory calendar JSON (180s cache, rate-limit safe): today's USD
     events with actual / forecast / previous and IN LINE / BEAT / MISS tags.
   * AI interpretation fires ONCE per print (cached in session state).
@@ -11,21 +19,19 @@ v3.3 adds the NEWS DECODER on top of v3.2:
     else works without a key. Context only, never an entry signal.
   * Hard NEWS LOCKOUT wired into the verdict: High-impact release ±10 min
     on the session clock = STAND ASIDE (no off toggle, like your DLL).
-    Medium/Low releases within ±5 min show a warn chip (e.g. New Home
-    Sales at 10:00 = guard-lift collision).
 
 v3.2 fixes the FAKE intermarket cards: GOLD/BTC/ES/CRUDE were hardcoded sim
-constants (GC 2748.2, BTC 97420) and the rho bars were typed-in numbers.
-  * Intermarket now polls Yahoo v8 for ES=F, GC=F (COMEX gold, same price as
+constants and the rho bars were typed-in numbers.
+  * Intermarket polls Yahoo v8 for ES=F, GC=F (COMEX gold, same price as
     MGC on TopstepX), CL=F and BTC-USD, alongside contract/^VXN/DXY/10Y.
   * rho to NQ is COMPUTED: Pearson on ~60 daily returns (3mo window),
     trade-date aligned (evening futures opens snap to the next trade date).
-  * The Intermarket card shows a LIVE / SIM badge; sim fallback values are
-    clearly labelled and rho is tagged 'rho60d' (real) vs 'rhosim' (scenario).
+  * LIVE / SIM badge; sim fallback values clearly labelled; rho tagged
+    'rho60d' (real) vs 'rhosim' (scenario).
   * Prices remain Yahoo delayed ~10-15m. True TopstepX live ticks would be a
     separate upgrade (needs your TopstepX API key).
-  * News desk unchanged from v3.1: Google News + CNBC RSS, 180s cache,
-    keyword auto-tags labelled as estimates, saved headlines survive.
+  * News desk: Google News + CNBC RSS, 180s cache, keyword auto-tags
+    labelled as estimates, saved headlines survive.
 """
 
 import email.utils
@@ -412,14 +418,14 @@ with st.container():
     if c3.button("⟳ Refresh feed + wire"):
         build_payload.clear()
         build_news.clear()
-    c4.caption("Prices: Yahoo delayed ~10–15m · NQ/VXN/DXY/10Y + ES/GC/CL/BTC live · ρ = 60d daily returns · Wire: RSS 180s · Cal: FF 180s")
+    c4.caption("Prices: Yahoo delayed ~10–15m · NQ/VXN/DXY/10Y + ES/GC/CL/BTC live · ρ = 60d daily returns · Wire: RSS 180s · Cal: FF 180s · Regime: computed live")
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NQ COMMAND · Haroon — True Tape + News Decoder</title>
+<title>NQ COMMAND · Haroon — True Tape + Live Regime</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -665,7 +671,7 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
   <div class="logo">
     <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-    NQ&nbsp;COMMAND <small>/ HAROON · v3.3 TRUE-TAPE + DECODER</small>
+    NQ&nbsp;COMMAND <small>/ HAROON · v3.4 TRUE-TAPE + LIVE REGIME</small>
   </div>
   <span class="pill" id="sessionPill">—</span>
   <span class="clock" id="clock">—</span>
@@ -811,7 +817,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       <div class="card d1">
         <h3><span class="dot" style="background:var(--bull);box-shadow:0 0 8px var(--bull)"></span> Data Pipeline · how it is live</h3>
         <div class="pipe">
-          <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F (COMEX gold — same price as MGC), CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. Intermarket ρ = Pearson on ~60 daily returns.</span></div>
+          <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F (COMEX gold — same price as MGC), CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. Intermarket ρ = Pearson on ~60 daily returns. The regime read below the grid is computed live from these inputs.</span></div>
           <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h window) and CNBC Tech RSS, deduped, 180s cache. Sentiment/impact auto-tagged from keywords — verify before trading.</span></div>
           <div class="st"><span class="n">3</span><span><b>Pump.</b> A 0-px fragment posts both into this iframe every poll; your sliders and saved headlines survive.</span></div>
           <div class="st"><span class="n">4</span><span><b>Calendar + Decoder.</b> Forex Factory JSON (180s cache): actual vs forecast tags. AI read fires once per print (OPENAI_API_KEY in .streamlit/secrets.toml — optional). High-impact ±10 min = hard NEWS LOCKOUT in the verdict.</span></div>
@@ -884,7 +890,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       </div>
     </aside>
   </div>
-  <footer>PRICES: YAHOO DELAYED ~10–15M (NQ · VXN · DXY · 10Y · ES · GC · CL · BTC) · ρ = 60D DAILY RETURNS · WIRE: GOOGLE NEWS + CNBC RSS (180s) · CAL: FOREX FACTORY JSON (180s) · AI DECODER: CONTEXT ONLY · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
+  <footer>PRICES: YAHOO DELAYED ~10–15M (NQ · VXN · DXY · 10Y · ES · GC · CL · BTC) · ρ = 60D DAILY RETURNS · REGIME: LIVE COMPUTED READ · WIRE: GOOGLE NEWS + CNBC RSS (180s) · CAL: FOREX FACTORY JSON (180s) · AI DECODER: CONTEXT ONLY · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
 </div>
 <div class="toasts" id="toasts"></div>
 
@@ -1289,10 +1295,16 @@ function renderGauge(){const sc=activeSC();let g=$('#gaugeCard');
 }
 let newsF='all',newsQ='';
 function renderNews(){const sc=activeSC();
- let items=sc.news.slice();
+ let items=effLive()?[]:sc.news.slice();
  if(effLive()){const d=(sc.nq-(FEED.levels?FEED.levels.prev:sc.gap[1]))/((FEED.levels?FEED.levels.prev:sc.gap[1])||1)*100;
   items.unshift({t:new Date(FEED.ts*1000).toLocaleTimeString('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}),
-   tag:'DATA',imp:'high',txt:FEED.contract+' last '+fmt(sc.nq,2)+' ('+(d>=0?'+':'')+fmt(d,2)+'% vs prior close) · Yahoo delayed feed.',sub:'real quote · '+FEED.c5.length+' candles'});}
+   tag:'DATA',imp:'high',txt:FEED.contract+' last '+fmt(sc.nq,2)+' ('+(d>=0?'+':'')+fmt(d,2)+'% vs prior close) · Yahoo delayed feed.',sub:'real quote · '+FEED.c5.length+' candles'});
+  if(FEED.cal&&FEED.cal.events){FEED.cal.events.forEach(ev=>{items.push({t:fmtTime(ev.min),tag:'DATA',
+   imp:ev.impact==='High'?'high':ev.impact==='Medium'?'med':'low',
+   txt:ev.title+(ev.actual?' — actual '+ev.actual+' vs '+(ev.forecast||'—')+' est · '+ev.tag
+     :' — pending · est '+(ev.forecast||'—')+' · prior '+(ev.previous||'—')),
+   sub:'forex factory calendar · '+ev.impact.toUpperCase()+' impact'});});}
+ }
  if(wireLive()){FEED.news.slice(0,4).forEach(n=>{items.push({t:ageStr(n.ts)+' ago',tag:'TECH',imp:n.imp,txt:n.hl,sub:n.src+' · open in Tech News -2'});});}
  items=items.filter(n=>(newsF==='all'||n.imp===newsF||n.tag===newsF)&&n.txt.toLowerCase().includes(newsQ));
  $('#newsList').innerHTML=items.length?items.map((n,i)=>'<div class="news" style="animation-delay:'+(i*.04)+'s"><span class="t">'+esc(n.t)+'</span><div class="txt">'+esc(n.txt)+'<small>'+esc(n.tag)+' · '+esc(n.sub)+'</small></div><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span></div>').join(''):'<div class="news"><span class="t">—</span><div class="txt">No items match this filter.</div><span class="imp low">EMPTY</span></div>';
@@ -1312,6 +1324,58 @@ function renderCal(){const el=$('#calList');if(!el)return;
   :'<b>🧠 AI DECODER:</b> '+(c.events.some(e=>e.actual)
     ?'numbers are in — interpretation pending (check OPENAI_API_KEY in .streamlit/secrets.toml).'
     :'armed — fires once when the first actual lands. Numbers + tags above work without a key.');}
+/* ---------- v3.4 LIVE REGIME — computed every poll from real inputs ---------- */
+function liveRegime(){
+ const sc=activeSC(),e=engine();
+ const nqPrev=(FEED.levels?FEED.levels.prev:sc.gap[1])||1;
+ const nqD=(sc.nq-nqPrev)/nqPrev*100;
+ const bp=sc.y10D*100;
+ const esD=FEED.im.ESd!=null?FEED.im.ESd:null;
+ const gcD=FEED.im.GCd!=null?FEED.im.GCd:null;
+ const clD=FEED.im.CLd!=null?FEED.im.CLd:null;
+ const btcD=FEED.im.BTCd!=null?FEED.im.BTCd:null;
+ let head;
+ if(e.tier===3)head='CAPITULATION TAPE — LATE SHORTS GET SQUEEZED HERE.';
+ else if(e.tier===2&&e.squeeze)head='VOL SPIKE + SQUEEZE FUEL — SHORT RETESTS, NEVER THE HOLE.';
+ else if(e.tier===2)head='VOL SPIKE CONFIRMING DOWNSIDE — RETESTS ONLY, 1 MNQ.';
+ else if(sc.vxnD<=-4&&nqD>0)head='VOL CRUSH — SHORTS COVERING. DO NOT FADE STRENGTH.';
+ else if(e.tier===1&&(sc.dxyD>0||sc.y10D>0)&&nqD<0)head='DISTRIBUTION — DOLLAR / YIELDS PRESSURING THE TAPE.';
+ else if(e.tier===1)head='FEAR BUILDING — WATCH WHETHER THE TAPE CONFIRMS IT.';
+ else head='CALM GRIND — PULLBACKS WITH THE 200 MA ARE THE A+ ENTRIES.';
+ const s1='NQ '+(nqD>=0?'+':'')+fmt(nqD,2)+'% vs prior close with VXN '+fmt(sc.vxn,2)+' ('+(sc.vxnD>=0?'+':'')+fmt(sc.vxnD,2)+'%) — '
+  +(sc.vxnD>1&&nqD<0?'fear rising with the tape: downside momentum confirmed.'
+   :sc.vxnD<-1&&nqD>0?'fear unwinding into strength: covering, not fresh conviction.'
+   :'vol quiet relative to price: structure over emotion.');
+ const s2='10Y '+(bp>=0?'+':'')+fmt(bp,1)+'bp and DXY '+(sc.dxyD>=0?'+':'')+fmt(sc.dxyD,2)+'% — '
+  +(sc.y10D<0&&sc.dxyD<0?'both soft: squeeze fuel stays on the table.'
+   :sc.dxyD>0&&sc.y10D>0?'dollar bid and yields up: a genuine headwind for NQ longs.'
+   :'macro mixed: no clean tailwind either way.');
+ const parts=[];
+ if(esD!=null){const lead=esD-nqD;
+  parts.push('ES '+(esD>=0?'+':'')+fmt(esD,2)+'% '+(Math.abs(lead)<0.15?'tracking NQ':lead>0?'leading NQ by '+fmt(lead,2)+'pp':'lagging NQ by '+fmt(-lead,2)+'pp (tech-specific move)'));}
+ if(gcD!=null)parts.push('gold '+(gcD>=0?'+':'')+fmt(gcD,2)+'% ('+(gcD>0.25?'haven bid present':'no haven bid')+')');
+ if(btcD!=null)parts.push('BTC '+(btcD>=0?'+':'')+fmt(btcD,2)+'% ('+(btcD<-1?'risk appetite fading':btcD>1?'risk appetite firm':'flat')+')');
+ if(clD!=null)parts.push('crude '+(clD>=0?'+':'')+fmt(clD,2)+'%');
+ const cross=parts.length?parts.join(' · '):'cross-asset quotes unavailable this poll';
+ const rk=[['ES',FEED.corr.ES],['VXN',FEED.corr.VXN],['DXY',FEED.corr.DXY],['10Y',FEED.corr['10Y']]];
+ const rtxt=rk.filter(r=>r[1]!=null).map(r=>'ρ'+r[0]+' '+(r[1]>=0?'+':'')+r[1].toFixed(2)).join(' · ');
+ const rho=rtxt?('ρ60d to NQ: '+rtxt):'ρ60d: insufficient overlapping history yet';
+ const act=e.tier===3?'No new shorts at the lows. Longs only after a flush & reclaim close.'
+  :e.tier===2?'Shorts on retests of the gap/open only — 1 MNQ, 25-pt stops, never the spike candle.'
+  :e.tier===1?'Short pullbacks aligned with the 200 MA; no chasing breaks.'
+  :'Trade pullbacks with the trend; daily S/R first.';
+ const mr=S.meanRev?' Mean-reversion weeks: prefer flush-&-reclaim longs at the session low.':'';
+ const chips=[['NQ',nqD,'%'],['VXN Δ',sc.vxnD,'%'],['DXY',sc.dxyD,'%'],['10Y',bp,'bp'],['ES',esD,'%'],['GC',gcD,'%'],['CL',clD,'%'],['BTC',btcD,'%']]
+  .filter(c=>c[1]!=null)
+  .map(c=>'<span class="tr info" style="color:'+(c[1]>=0?'var(--bull)':'var(--bear)')+'">'+c[0]+' '+(c[1]>=0?'+':'')+fmt(c[1],c[3]==='bp'?1:2)+c[3]+'</span>').join('');
+ const ts=new Date().toLocaleTimeString('en-US',{timeZone:'America/New_York',hour12:false});
+ const age=Math.max(0,Math.round(Date.now()/1000-FEED.ts));
+ return '<span style="font-family:var(--mono);font-size:10px;color:var(--dim)">LIVE COMPUTED READ · '+ts+' ET · INPUTS '+age+'S OLD · RULES-BASED FROM DELAYED YAHOO DATA (NOT AI)</span><br>'
+  +'<b>'+head+'</b> '+s1+' '+s2
+  +'<br><span style="color:var(--mut)">'+cross+' · '+rho+'</span>'
+  +'<div class="trace" style="margin-top:10px">'+chips+'</div>'
+  +'<div style="margin-top:10px"><b style="color:var(--gold)">ACTION:</b> '+act+mr+' <span style="color:var(--dim)">2 bullets · $500 DLL · $750 DTP · 10:00 guard.</span></div>';
+}
 function renderInter(){const sc=activeSC();const live=effLive();
  const prev=(FEED.levels?FEED.levels.prev:sc.gap[1])||1;
  const rows=[['NQ',sc.nq,(sc.nq-prev)/prev*100,1,null],['ES',sc.im.ES,sc.im.ESd,sc.corr.ES,'ES'],
@@ -1324,7 +1388,7 @@ function renderInter(){const sc=activeSC();const live=effLive();
   const real=live&&r[4]&&FEED.corr&&FEED.corr[r[4]]!=null;
   const lbl=r[4]==null?'ρ ':(real?'ρ60d ':'ρsim ');
   return '<div class="im"><div class="sym">'+r[0]+'</div><div class="val '+(r[2]>=0?'up':'dn')+'">'+fmt(r[1],r[0]==='BTC'?0:2)+'</div><div class="chg '+(r[2]>=0?'up':'dn')+'" style="font-family:var(--mono);font-size:11px">'+(r[2]>=0?'+':'')+fmt(r[2],2)+'%</div><div class="corr"><div class="bar"><i style="width:'+Math.abs(c)*100+'%;background:'+col+'"></i></div><small>'+lbl+(c>=0?'+':'')+c.toFixed(2)+' to NQ</small></div></div>'}).join('');
- $('#regime').innerHTML=(live?'<span style="font-family:var(--mono);font-size:10px;color:var(--dim)">STATIC SCENARIO CONTEXT (not a live read):</span><br>':'')+sc.regime;
+ $('#regime').innerHTML=live?liveRegime():('<span style="font-family:var(--mono);font-size:10px;color:var(--dim)">SIM SCENARIO CONTEXT (not a live read):</span><br>'+sc.regime);
 }
 function calcPts(it){const sc=activeSC();
  const sign=it.sent==='bull'?1:it.sent==='bear'?-1:0;
@@ -1429,7 +1493,7 @@ function syncScen(){$$('#scenBtns button').forEach(b=>b.classList.toggle('on',b.
 $('#modeSel').onchange=e=>{S.mode=e.target.value;renderVerdict();persist()};
 $('#spikeR').oninput=e=>{S.spike=+e.target.value;$('#spikeOut').textContent=S.spike+'%';renderVerdict();persist()};
 $('#extR').oninput=e=>{S.extreme=+e.target.value;$('#extOut').textContent=S.extreme;renderVerdict();persist()};
-$('#meanRevT').onchange=e=>{S.meanRev=e.target.checked;renderVerdict();persist()};
+$('#meanRevT').onchange=e=>{S.meanRev=e.target.checked;renderVerdict();renderInter();persist()};
 $('#guardT').onchange=e=>{S.guard=e.target.checked;renderVerdict();persist()};
 $('#feedT').onchange=e=>{S.useFeed=e.target.checked;FEED.ok=!!(S.useFeed&&FEED.c5.length>10);cache={};update(false);ping(600)};
 $('#tfSel').onchange=e=>{S.tf=e.target.value;lastLivePrice=null;update(true)};
@@ -1471,6 +1535,7 @@ $$('.tab').forEach(t=>t.onclick=()=>{$$('.tab').forEach(x=>x.classList.toggle('o
  ['macro','news','tech','inter'].forEach(k=>$('#tab-'+k).hidden=k!==t.dataset.tab);
  if(t.dataset.tab==='macro')requestAnimationFrame(drawMain);
  if(t.dataset.tab==='news')renderCal();
+ if(t.dataset.tab==='inter')renderInter();
  if(t.dataset.tab==='tech')renderTech()});
 $$('.chip[data-f]').forEach(c=>c.onclick=()=>{newsF=c.dataset.f;$$('.chip[data-f]').forEach(x=>x.classList.toggle('on',x===c));renderNews()});
 $('#newsSearch').oninput=e=>{newsQ=e.target.value.toLowerCase();renderNews()};
@@ -1518,7 +1583,7 @@ setInterval(()=>{const now=performance.now();let dt=clamp((now-lastT)/1000,0,.5)
  else{const L=liveStore[liveKey()];$('#barCd').innerHTML='sim bar <b>'+Math.max(0,barSec()-L.el).toFixed(0)+'s</b>';}
  renderFeedLines();
  wireTick++;if(wireTick%30===0&&!$('#tab-tech').hidden)renderTech();
- if(wireTick%15===0){renderCal();renderVerdict();}
+ if(wireTick%15===0){renderCal();renderVerdict();if(!$('#tab-inter').hidden)renderInter();}
 },1000);
 syncInputs();syncScen();update(true);
 })();
