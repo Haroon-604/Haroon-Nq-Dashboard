@@ -1,7 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v3.5 "TRUE TAPE + VOICE CO-PILOT"
+NQ COMMAND · Haroon — v3.6 "TRUE TAPE + VOICE CO-PILOT + GEX"
 Streamlit entry point: app.py
+
+v3.6 adds DEALER GAMMA EXPOSURE (GEX):
+  * FlashAlpha API fetches QQQ gamma levels (5min cache to protect free tier).
+  * Levels auto-convert to NQ futures space via spot ratio.
+  * Dashed lines drawn on chart: CALL WALL (resist), PUT WALL (support), GAMMA FLIP (0-GEX).
+  * GEX card shows regime + actionable read aligned with your rulebook.
+  * Voice co-pilot speaks regime flips.
+  * Verdict trace chip shows GEX status.
+  * Graceful fallback: if API down or no key, dashboard continues with labelled offline note.
 
 v3.5 adds the VOICE CO-PILOT (browser-native, no installs, no API key):
   * Event-driven spoken callouts: tier flips, news lockout start/clear,
@@ -56,7 +65,7 @@ st.markdown("""
   [data-testid="stAppViewContainer"] ::-webkit-scrollbar-track {background:#0a0f1c;}
   [data-testid="stAppViewContainer"] ::-webkit-scrollbar-thumb {
     background:linear-gradient(180deg,#27395c,#3a2a55); border-radius:6px;}
-  div[data-testid="stHorizontalBlock"] {background:#0a0f1c; border-bottom:1px solid #1d2a44;
+  div[data-testid="stVerticalBlock"] {background:#0a0f1c; border-bottom:1px solid #1d2a44;
     padding:10px 18px; gap:14px; align-items:flex-end;}
   label[data-testid="stWidgetLabel"] p {color:#8fa0bd !important; font-size:11px !important;
     letter-spacing:1.5px; text-transform:uppercase; font-family:monospace;}
@@ -356,6 +365,49 @@ def calendar_ai(cal, payload):
 # =================== end v3.3 NEWS DECODER ===================
 
 
+# ===================== v3.6 GEX (dealer gamma) =====================
+def _fa_key():
+    try:
+        k = st.secrets.get("FLASHALPHA_KEY")
+    except Exception:
+        k = None
+    return k or os.environ.get("FLASHALPHA_KEY")
+
+
+@st.cache_data(ttl=300, show_spinner=False)   # walls move slowly; 5min protects free-tier quota
+def build_gex(symbol: str = "QQQ"):
+    key = _fa_key()
+    if not key:
+        return {"ok": False, "err": "no FLASHALPHA_KEY in secrets"}
+    req = urllib.request.Request(
+        "https://lab.flashalpha.com/v1/stock/" + symbol + "/summary",
+        headers={**UA, "X-Api-Key": key})
+    with urllib.request.urlopen(req, timeout=9) as r:
+        d = json.load(r)
+    src = d.get("data", d) if isinstance(d, dict) else {}
+    if not isinstance(src, dict):
+        src = {}
+
+    def g(*names):
+        for n in names:
+            v = src.get(n)
+            if v is None and isinstance(src.get("levels"), dict):
+                v = src["levels"].get(n)
+            if v is not None:
+                return v
+        return None
+
+    return {"ok": True, "sym": symbol, "ts": time.time(),
+            "regime": g("gamma_regime", "regime", "net_gex_label"),
+            "net_gex": g("net_gex", "gex"),
+            "flip": g("gamma_flip", "zero_gamma", "gamma_flip_level"),
+            "call_wall": g("call_wall", "call_resistance"),
+            "put_wall": g("put_wall", "put_support"),
+            "spot": g("spot", "price", "last"),
+            "keys": sorted(src.keys())[:24]}
+# =================== end v3.6 GEX ===================
+
+
 @st.cache_data(ttl=20, show_spinner=False)
 def build_payload(contract: str, poll: int):
     jobs = {
@@ -369,6 +421,8 @@ def build_payload(contract: str, poll: int):
         "cl": lambda: _im("CL=F"),
         "btc": lambda: _im("BTC-USD"),
         "cal": build_calendar,
+        "gex": lambda: build_gex("QQQ"),
+        "qqq": lambda: _quote("QQQ"),
     }
     for w in WATCH:
         jobs["w_" + w] = lambda w=w: _quote(w)
@@ -398,6 +452,18 @@ def build_payload(contract: str, poll: int):
                     corr[lab] = r
             q.pop("map", None)
     payload["imcorr"] = corr
+    gx = payload.get("gex") if isinstance(payload.get("gex"), dict) else {}
+    qqq = payload.get("qqq") if isinstance(payload.get("qqq"), dict) else {}
+    c5 = payload.get("c5") if isinstance(payload.get("c5"), dict) else {}
+    nqpx = c5.get("price")
+    spot = gx.get("spot") or (qqq.get("last") if qqq.get("ok") else None)
+    if gx.get("ok") and nqpx and spot:
+        ratio = nqpx / float(spot)
+        for k in ("flip", "call_wall", "put_wall"):
+            if gx.get(k) is not None:
+                gx[k + "_nq"] = round(float(gx[k]) * ratio, 2)
+        gx["ratio"] = round(ratio, 4)
+    payload["gex"] = gx
     payload["news"] = build_news()
     payload["errs"] = errs
     payload["ok"] = bool(payload.get("c5", {}).get("ok")
@@ -413,14 +479,15 @@ with st.container():
     if c3.button("⟳ Refresh feed + wire"):
         build_payload.clear()
         build_news.clear()
-    c4.caption("Prices: Yahoo delayed ~10–15m · ρ = 60d · Wire: RSS 180s · Cal: FF 180s · Regime: live · Co-pilot: browser TTS")
+        build_gex.clear()
+    c4.caption("Prices: Yahoo delayed ~10–15m · ρ = 60d · Wire: RSS 180s · Cal: FF 180s · GEX: FlashAlpha 300s · Regime: live · Co-pilot: browser TTS")
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NQ COMMAND · Haroon — True Tape + Voice Co-Pilot</title>
+<title>NQ COMMAND · Haroon — True Tape + Voice Co-Pilot + GEX</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -682,7 +749,7 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
   <div class="logo">
     <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-    NQ&nbsp;COMMAND <small>/ HAROON · v3.5 TRUE-TAPE + CO-PILOT</small>
+    NQ&nbsp;COMMAND <small>/ HAROON · v3.6 TRUE-TAPE + CO-PILOT + GEX</small>
   </div>
   <span class="pill" id="sessionPill">—</span>
   <span class="clock" id="clock">—</span>
@@ -831,10 +898,11 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
         <div class="pipe">
           <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F, CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. ρ = Pearson on ~60 daily returns. Regime read computed live from these inputs.</span></div>
           <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h) and CNBC Tech RSS, deduped, 180s cache. Auto-tags are estimates — verify before trading.</span></div>
-          <div class="st"><span class="n">3</span><span><b>Pump.</b> A 0-px fragment posts into this iframe every poll; sliders and saved headlines survive.</span></div>
-          <div class="st"><span class="n">4</span><span><b>Calendar + Decoder.</b> Forex Factory JSON (180s): actual vs forecast tags. AI read once per print (OPENAI_API_KEY optional). High-impact ±10 min = hard NEWS LOCKOUT.</span></div>
-          <div class="st"><span class="n">5</span><span><b>Co-Pilot.</b> Browser-native TTS speaks tier flips, lockouts, guard lift, prints, bullets, DLL/DTP. Priority queue + cooldown. Push-to-talk ASK answers status/DLL/bullets/next release. 🔊 mutes all.</span></div>
-          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → SIM CONTEXT. Prices down → SIM TAPE. TTS unsupported → labelled N/A. Never an unlabelled fake.</span></div>
+          <div class="st"><span class="n">3</span><span><b>GEX.</b> FlashAlpha API (5min cache, QQQ→NQ conversion). Dealer gamma levels drawn on chart. Graceful fallback if API down or no key.</span></div>
+          <div class="st"><span class="n">4</span><span><b>Pump.</b> A 0-px fragment posts into this iframe every poll; sliders and saved headlines survive.</span></div>
+          <div class="st"><span class="n">5</span><span><b>Calendar + Decoder.</b> Forex Factory JSON (180s): actual vs forecast tags. AI read once per print (OPENAI_API_KEY optional). High-impact ±10 min = hard NEWS LOCKOUT.</span></div>
+          <div class="st"><span class="n">6</span><span><b>Co-Pilot.</b> Browser-native TTS speaks tier flips, lockouts, guard lift, prints, bullets, DLL/DTP, GEX regime. Priority queue + cooldown. Push-to-talk ASK answers status/DLL/bullets/next release. 🔊 mutes all.</span></div>
+          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → SIM CONTEXT. Prices down → SIM TAPE. GEX down → labelled offline. TTS unsupported → labelled N/A. Never an unlabelled fake.</span></div>
         </div>
         <div class="feedlines" id="feedLines"></div>
         <div class="toggle" style="margin-top:8px"><span>Use live feed when available</span><label class="sw"><input type="checkbox" id="feedT" checked><i></i></label></div>
@@ -926,7 +994,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       </div>
     </aside>
   </div>
-  <footer>PRICES: YAHOO DELAYED ~10–15M · ρ = 60D · REGIME: LIVE COMPUTED · WIRE: RSS 180s · CAL: FF JSON 180s · AI DECODER: CONTEXT ONLY · CO-PILOT: BROWSER TTS (FREE) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
+  <footer>PRICES: YAHOO DELAYED ~10–15M · ρ = 60D · GEX: FLASHALPHA 300s · REGIME: LIVE COMPUTED · WIRE: RSS 180s · CAL: FF JSON 180s · AI DECODER: CONTEXT ONLY · CO-PILOT: BROWSER TTS (FREE) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
 </div>
 <div class="toasts" id="toasts"></div>
 
@@ -936,7 +1004,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const fmt=(n,d)=>n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
-const LS='nqcmd-v31';
+const LS='nqcmd-v36';
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const DEF={scenario:'today',tf:'5m',mode:'fixed',spike:5,extreme:30,simMin:620,guard:true,meanRev:true,
@@ -951,7 +1019,7 @@ function persist(){try{localStorage.setItem(LS,JSON.stringify({S:S,saved:saved})
 let seedSalt=0,lastTier=null,audio=null,undoSnap=null;
 let techF='all',techQ='',techTk=null,techSort='new',techSrc='all',lastTechSc=null;
 let liveStore={},lastLivePrice=null,tickFlash=0;
-let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},im:{},corr:{},errs:[],levels:null,news:[],newsTs:0,newsErrs:[],cal:null,calai:null};
+let FEED={ok:false,ts:0,poll:30,contract:'NQ=F',c5:[],cD:[],price:null,macro:{},watch:{},im:{},corr:{},errs:[],levels:null,news:[],newsTs:0,newsErrs:[],cal:null,calai:null,gex:null,gexErr:null};
 
 const NDXW={NVDA:8.4,AAPL:8.8,MSFT:7.9,AMZN:5.2,GOOGL:5.0,META:4.6,TSLA:3.1,AVGO:3.4};
 
@@ -1057,6 +1125,7 @@ function onFeed(p){if(!p)return;
   if(q&&q.ok&&q.last!=null){FEED.im[pr[1]]=q.last;FEED.im[pr[1]+'d']=q.chg||0}});
  if(p.news){FEED.news=p.news.ok?p.news.items:[];FEED.newsTs=p.news.ts||0;FEED.newsErrs=p.news.errs||[];}
  FEED.cal=(p.cal&&p.cal.ok)?p.cal:null;FEED.calai=p.calai||null;
+ FEED.gex=(p.gex&&p.gex.ok)?p.gex:null;FEED.gexErr=(p.gex&&p.gex.err)?p.gex.err:null;
  FEED.ok=!!(S.useFeed&&FEED.c5.length>10&&FEED.price);
  FEED.levels=computeLevels();
  lastLivePrice=null;cache={};
@@ -1080,6 +1149,7 @@ function renderFeedLines(){const el=$('#feedLines');const live=effLive();
  let h='<span class="'+(live?'ok':'bad')+'">'+(live?'● PRICES LIVE · '+FEED.contract+' · '+FEED.c5.length+'×5m · '+age+'s ago':'● SIM TAPE · prices unavailable/disabled')+'</span>';
  h+='<span class="'+(wireLive()?'ok':'bad')+'">'+(wireLive()?'● WIRE LIVE · '+FEED.news.length+' headlines · '+ageStr(FEED.newsTs)+' ago':'● WIRE DOWN · sim context shown')+'</span>';
  h+='<span class="'+(FEED.cal?'ok':'bad')+'">'+(FEED.cal?'● CAL LIVE · '+FEED.cal.events.length+' USD events · '+ageStr(FEED.cal.ts)+' ago':'● CAL DOWN · FF feed unavailable')+'</span>';
+ h+='<span class="'+(FEED.gex?'ok':'bad')+'">'+(FEED.gex?'● GEX LIVE · '+ageStr(FEED.gex.ts)+' ago':FEED.gexErr?'● GEX DOWN · '+esc(FEED.gexErr):'● GEX OFFLINE · add FLASHALPHA_KEY')+'</span>';
  h+='<span class="'+(FEED.macro.vxn!=null?'ok':'bad')+'">^VXN '+(FEED.macro.vxn!=null?fmt(FEED.macro.vxn,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.dxy!=null?'ok':'bad')+'">DXY '+(FEED.macro.dxy!=null?fmt(FEED.macro.dxy,2):'—')+'</span>';
  h+='<span class="'+(FEED.macro.y10!=null?'ok':'bad')+'">10Y '+(FEED.macro.y10!=null?fmt(FEED.macro.y10,2)+'%':'—')+'</span>';
@@ -1207,6 +1277,8 @@ function verdict(){const e=engine(),sc=e.sc;const T=[];
   if(e.squeeze)T.push(['warn','yields↓ + DXY↓ → squeeze risk']);
   if(e.nearLow)T.push(['warn','near session low → extension filter ON']);
   if(S.meanRev)T.push(['info','mean-reversion weeks: prefer reclaim longs']);
+  if(FEED.gex){const ng=String(FEED.gex.regime||'').toLowerCase().indexOf('neg')>=0;
+   T.push([ng?'warn':'ok',ng?'GEX negative → amplified vol, no fades':'GEX positive → mean-rev friendly']);}
   const nw=newsWarn();if(nw)T.push(['warn',nw.title+' '+fmtTime(nw.min)+' — let the candle close']);
   const nx=nextRelease();if(nx)T.push(['info','next: '+nx.title+' '+fmtTime(nx.min)]);
   if(spent)T.push(['block','2 bullets spent → observe only']);
@@ -1257,6 +1329,14 @@ function drawMain(){const cv=$('#nqChart');const{ctx,w,h}=sizeCanvas(cv);const s
    ctx.strokeStyle=l[1];ctx.setLineDash([3,4]);ctx.beginPath();ctx.moveTo(8,Y(l[0]));ctx.lineTo(w-padR,Y(l[0]));ctx.stroke();ctx.setLineDash([]);
    ctx.fillStyle=l[1];ctx.fillText(l[2],12,Y(l[0])-3)});
  }
+ if(S.guides&&FEED.gex&&S.tf!=='D'){
+  [[FEED.gex.call_wall_nq,'rgba(61,220,132,.6)','CALL WALL'],
+   [FEED.gex.put_wall_nq,'rgba(255,84,112,.6)','PUT WALL'],
+   [FEED.gex.flip_nq,'rgba(245,215,110,.75)','GAMMA FLIP']].forEach(l=>{
+   if(l[0]==null)return;const y=Y(l[0]);if(y<padT||y>padT+plotH)return;
+   ctx.strokeStyle=l[1];ctx.setLineDash([6,5]);ctx.lineWidth=1.2;
+   ctx.beginPath();ctx.moveTo(8,y);ctx.lineTo(w-padR,y);ctx.stroke();ctx.setLineDash([]);ctx.lineWidth=1;
+   ctx.fillStyle=l[1];ctx.fillText(l[2]+' '+fmt(l[0],0),14,y-4);});}
  const vmx=Math.max(...c.map(x=>x.v||1));
  c.forEach((x,i)=>{const bw=Math.max(1.5,plotW/N*.66);ctx.fillStyle=x.c>=x.o?'rgba(61,220,132,.35)':'rgba(255,84,112,.35)';
   const vh=volH*(x.v||1)/vmx;ctx.fillRect(X(i)-bw/2,h-padB-vh,bw,vh)});
@@ -1331,6 +1411,30 @@ function renderGauge(){const sc=activeSC();let g=$('#gaugeCard');
  $('#gdelta').textContent=(sc.vxnD>=0?'▲ +':'▼ ')+fmt(sc.vxnD,2)+'% today';
  $('#gdelta').className='gdelta '+(sc.vxnD>=0?'dn':'up');
 }
+
+function renderGex(){let g=$('#gexCard');
+ if(!g){g=document.createElement('div');g.id='gexCard';g.className='card d3';g.style.marginTop='14px';
+  g.innerHTML='<h3><span class="dot" style="background:var(--gold);box-shadow:0 0 8px var(--gold)"></span> Dealer GEX · QQQ→NQ <span class="wirestat sim" id="gexStat">…</span></h3><div id="gexBody"></div>';
+  $('#tab-macro').insertBefore(g,$('#tab-macro').children[2]||null);}
+ const stt=$('#gexStat'),body=$('#gexBody');if(!body)return;
+ const G=FEED.gex;
+ if(!G){stt.className='wirestat sim';stt.textContent='GEX OFFLINE';
+  body.innerHTML='<div class="feedlines"><span class="bad">● No GEX — '+(FEED.gexErr?('API: '+esc(FEED.gexErr)):'add FLASHALPHA_KEY to .streamlit/secrets.toml')+'. Dashboard unaffected.</span></div>';return;}
+ stt.className='wirestat';stt.textContent='GEX LIVE · '+ageStr(G.ts)+' AGO';
+ if(G.flip_nq==null&&G.call_wall_nq==null&&G.put_wall_nq==null){
+  body.innerHTML='<div class="feedlines"><span class="bad">● GEX connected but fields unmapped. Send me these keys: '+esc((G.keys||[]).join(', '))+'</span></div>';return;}
+ const neg=String(G.regime||'').toLowerCase().indexOf('neg')>=0;
+ const rows=[['GAMMA FLIP (0-GEX)',G.flip_nq],['CALL WALL (RESIST)',G.call_wall_nq],['PUT WALL (SUPPORT)',G.put_wall_nq]];
+ body.innerHTML='<div class="trace" style="margin:2px 0 8px">'
+  +'<span class="tr '+(neg?'block':'ok')+'">'+(neg?'NEGATIVE GEX · VOL AMPLIFIED':'POSITIVE GEX · VOL DAMPED')+'</span>'
+  +(G.net_gex!=null?'<span class="tr info">net '+fmt(G.net_gex,0)+'</span>':'')
+  +(G.ratio?'<span class="tr info">QQQ→NQ ×'+fmt(G.ratio,2)+'</span>':'')+'</div>'
+  +'<div class="wtable">'+rows.map(r=>'<div class="wrow" style="grid-template-columns:1fr 90px"><span style="color:var(--mut)">'+r[0]+'</span><span class="pp" style="color:var(--cyan)">'+(r[1]!=null?fmt(r[1],0):'—')+'</span></div>').join('')+'</div>'
+  +'<div class="regime" style="margin-top:10px"><b>'+(neg?'TREND / AMPLIFIED DAY.':'MEAN-REVERSION FRIENDLY.')+'</b> '
+  +(neg?'Dealers chase moves — fades get run over. 1 MNQ, 25-pt stops, protect the $500 DLL; retests only, never the hole.'
+       :'Dealers dampen moves — pullbacks to the 20/200 MA near the put wall are your A+ mean-rev entries after 10:00.')
+  +' Levels drawn on chart as dashed lines.</div>';}
+
 let newsF='all',newsQ='';
 function renderNews(){const sc=activeSC();
  let items=effLive()?[]:sc.news.slice();
@@ -1422,12 +1526,14 @@ function copilotScan(){
  const used=S.bullets.filter(Boolean).length;
  const pre=S.guard&&S.simMin<600;
  const calSig=FEED.cal?FEED.cal.events.filter(x=>x.actual).map(x=>x.title+':'+x.actual).join('|'):'';
- const cur={tier:e.tier,lock:lk?lk.title+lk.min:'',pre,used,dllBand,dtpBand,sq:e.squeeze,calSig,ai:FEED.calai||''};
+ const cur={tier:e.tier,lock:lk?lk.title+lk.min:'',pre,used,dllBand,dtpBand,sq:e.squeeze,calSig,ai:FEED.calai||'',
+  gex:FEED.gex?(String(FEED.gex.regime||'').toLowerCase().indexOf('neg')>=0?'neg':'pos'):'off'};
  const p=COP.prev;
  if(p){
   if(cur.lock&&cur.lock!==p.lock){const ev=newsLock();say('News lockout. '+ev.title+' at '+fmtTime(ev.min)+'. No entries until '+fmtTime(ev.min+10)+'.',3)}
   if(!cur.lock&&p.lock)say('Lockout clear. Trade the structure, not the spike.',3);
   if(p.pre&&!cur.pre){let m="Ten o'clock. Guard lifted. Rules on.";if(nw)m+=' '+nw.title+' on the wire. Let the first five minute candle close.';say(m,3)}
+  if(cur.gex!==p.gex&&cur.gex!=='off')say(cur.gex==='pos'?'Gamma positive. Dealers dampening vol. Mean reversion on the table.':'Gamma negative. Dealers amplifying vol. No fades. One micro, twenty five point stops.',2);
   if(cur.tier!==p.tier)say('Fear tier '+cur.tier+'. '+TIER_NAMES[cur.tier].split(' ').slice(1).join(' ')+'. Shorts '+v.shortP+'. Longs '+v.longP+'.',2);
   if(cur.used>p.used)say(cur.used>=2?'Both bullets spent. Observe only.':'Bullet '+cur.used+' spent. '+(2-cur.used)+' left.',cur.used>=2?3:2);
   if(cur.dllBand>p.dllBand)say(cur.dllBand===3?'Daily loss limit hit. Session locked. Close the charts.':cur.dllBand===2?'Daily loss at '+dll+' of 500 dollars. Stand down unless A plus.':'Daily loss at '+dll+' of 500 dollars. Halfway. Tighten up.',cur.dllBand===3?3:2);
@@ -1590,7 +1696,7 @@ function renderTech(){const sc=activeSC();
   const fresh=n.live&&(now-n.ts<6*3600);
   const link=n.link||'';
   return '<div class="tcard'+(fresh?' fresh':'')+'" style="animation-delay:'+Math.min(i*.03,.4)+'s"><div class="th"><span class="tt">'+ageStr(n.ts)+' ago</span><div class="hl" data-link="'+esc(link)+'">'+esc(n.hl)+(link?'<span class="ext">↗</span>':'')+'</div><button class="star'+(saved[n.id]?' on':'')+'" data-star="'+esc(n.id)+'" title="Save headline">'+(saved[n.id]?'★':'☆')+'</button></div><div class="sum">'+esc(n.sum||'')+'</div><div class="meta"><span class="src">'+esc(n.src)+'</span><span class="imp '+n.imp+'">'+n.imp.toUpperCase()+'</span><span class="sbadge '+scls+'">'+stxt+(n.live?' · AUTO':'')+'</span><span class="pts '+pcls+'">'+(n.pts>0?'+':'')+n.pts+' pts NQ est</span>'+(n.tk||[]).map(tk=>'<button class="tkchip" data-tk="'+esc(tk)+'">'+esc(tk)+'</button>').join('')+'</div></div>'}).join('')
- :'<div class="tcard"><div class="th"><span class="tt">—</span><div class="hl">No headlines match this filter.</div></div><div class="sum">Clear a chip, the ticker, or the search — or hit “Refresh feed + wire” above.</div></div>';
+ :'<div class="tcard"><div class="th"><span class="tt">—</span><div class="hl">No headlines match this filter.</div></div><div class="sum">Clear a chip, the ticker, or the search — or hit "Refresh feed + wire" above.</div></div>';
  const rows=Object.keys(NDXW).map(tk=>({tk,w:NDXW[tk],c:sc.watch[tk][1],p:contrib(tk)}));
  const mx=Math.max(1,...rows.map(r=>Math.abs(r.p)));
  rows.sort((a,b)=>a.p-b.p);
@@ -1627,7 +1733,7 @@ function toast(msg,undo){const t=document.createElement('div');t.className='toas
  $('#toasts').appendChild(t);setTimeout(function(){t.remove()},4200)}
 function download(name,url){try{const a=document.createElement('a');a.download=name;a.href=url;a.rel='noopener';
  document.body.appendChild(a);a.click();a.remove();}catch(e){try{window.open(url,'_blank')}catch(e2){}}}
-function update(regen){if(regen)cache={};renderVerdict();renderTiles();drawMain();renderNews();renderCal();renderTech();renderInter();renderRisk();renderSession();renderFeedLines();$('#tfLabel').textContent=S.tf==='D'?'Daily':S.tf;persist()}
+function update(regen){if(regen)cache={};renderVerdict();renderTiles();renderGex();drawMain();renderNews();renderCal();renderTech();renderInter();renderRisk();renderSession();renderFeedLines();$('#tfLabel').textContent=S.tf==='D'?'Daily':S.tf;persist()}
 
 const scenWrap=$('#scenBtns');
 Object.keys(SC).forEach(k=>{const b=document.createElement('button');b.textContent=SC[k].label;b.dataset.k=k;
@@ -1674,7 +1780,7 @@ $('#randBtn').onclick=()=>{const ks=Object.keys(SC);S.scenario=ks[Math.floor(Mat
  S.spike=+(2+Math.random()*8).toFixed(1);S.extreme=Math.round(24+Math.random()*12);
  syncInputs();syncScen();update(true);ping(600);toast('Shuffled: '+SC[S.scenario].label)};
 $('#pngBtn').onclick=()=>{download('NQ_'+(effLive()?FEED.contract:'sim')+'_'+S.tf+'.png',$('#nqChart').toDataURL('image/png'));toast('Chart PNG exported')};
-$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},wire:{ok:wireLive(),items:FEED.news.length,ts:FEED.newsTs},cal:{ok:!!FEED.cal,events:FEED.cal?FEED.cal.events.length:0,ai:!!FEED.calai},copilot:{armed:COP.armed,voice:S.voice,log:COP.log.slice(0,10)},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
+$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},wire:{ok:wireLive(),items:FEED.news.length,ts:FEED.newsTs},cal:{ok:!!FEED.cal,events:FEED.cal?FEED.cal.events.length:0,ai:!!FEED.calai},gex:{ok:!!FEED.gex,regime:FEED.gex?FEED.gex.regime:null},copilot:{armed:COP.armed,voice:S.voice,log:COP.log.slice(0,10)},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
  download('nq_snapshot.json',URL.createObjectURL(blob));toast('Snapshot JSON exported')};
 $$('.tab').forEach(t=>t.onclick=()=>{$$('.tab').forEach(x=>x.classList.toggle('on',x===t));
  ['macro','news','tech','inter'].forEach(k=>$('#tab-'+k).hidden=k!==t.dataset.tab);
@@ -1725,9 +1831,9 @@ if(vSupported()){speechSynthesis.onvoiceschanged=fillVoices;fillVoices()}
 function syncInputs(){$('#modeSel').value=S.mode;$('#spikeR').value=S.spike;$('#spikeOut').textContent=S.spike+'%';
  $('#extR').value=S.extreme;$('#extOut').textContent=S.extreme;$('#meanRevT').checked=S.meanRev;$('#guardT').checked=S.guard;
  $('#feedT').checked=S.useFeed;$('#tfSel').value=S.tf;$('#timeR').value=S.simMin;$('#styleT').checked=S.candles;
- $('#ma20T').checked=S.ma20;$('#ma200T').checked=S.ma200;$('#vwapT').checked=S.vwap;$('#guidesT').checked=S.guides;
+ $('#ma20T').checked=S.ma20;$('#ma200T').checked=S.ma200;$('#vwapT').checked=S.vwap;$('#guidesT'].checked=S.guides;
  $('#liveT').checked=S.live;$('#spdR').value=S.speed;$('#spdOut').textContent=S.speed.toFixed(1)+'×';
- $('#tvolR').value=S.tvol;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×';$('#soundBtn').textContent=S.sound?'🔊':'🔇';
+ $('#tvolR'].value=S.tvol;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×';$('#soundBtn').textContent=S.sound?'🔊':'🔇';
  $('#voiceT').checked=S.voice;$('#vRateR').value=S.vRate;$('#vRateOut').textContent=S.vRate.toFixed(2)+'×';
  $('#vVolR').value=S.vVol;$('#vVolOut').textContent=Math.round(S.vVol*100)+'%';
  $('#vPitchR').value=S.vPitch;$('#vPitchOut').textContent=S.vPitch.toFixed(1);
