@@ -3,3 +3,4 @@ yfinance
 feedparser
 pandas
 plotly
+flashalpha
