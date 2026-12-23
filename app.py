@@ -1,37 +1,32 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v3.4 "TRUE TAPE + LIVE REGIME"
+NQ COMMAND · Haroon — v3.5 "TRUE TAPE + VOICE CO-PILOT"
 Streamlit entry point: app.py
 
-v3.4 fixes the last static leak: the Intermarket regime paragraph was a
-hardcoded scenario string even in live mode. It is now COMPUTED every poll
-from the live inputs (NQ vs prior close, VXN level/Δ, DXY, 10Y bp, ES/GC/CL/
-BTC deltas, ρ60d) with a timestamp + evidence chips — rules-based, not AI.
-Falls back to the labelled sim scenario text only when the feed is down.
-Session Feed in live mode now shows only real items: live quote, Forex
-Factory calendar releases, and wire headlines (scenario news = sim only).
+v3.5 adds the VOICE CO-PILOT (browser-native, no installs, no API key):
+  * Event-driven spoken callouts: tier flips, news lockout start/clear,
+    10:00 guard lift, calendar prints (actual vs forecast), bullets spent,
+    DLL/DTP band crossings and locks, squeeze risk. Priority queue +
+    cooldown so it co-pilots, never chatters.
+  * Reads the AI News Decoder aloud (toggle). Manual DESK READ + TEST.
+  * Two-way: push-to-talk ASK (Chrome/Edge SpeechRecognition) answers
+    status / DLL / DTP / bullets / next release / lockout / desk read / mute.
+  * Permanent control rail: voice on/off, voice picker, rate, volume, pitch,
+    verbosity, cooldown, read-AI toggle, arm/test/desk/ask/clear + callout log.
+  * Top-bar 🔊 mutes pings AND voice in one action. Browser autoplay rule:
+    voice arms on first click (or the ⚡ ARM button) — pill shows the state.
+  * Graceful: unsupported browser → labelled N/A, everything else still works.
 
-v3.3 adds the NEWS DECODER:
-  * Forex Factory calendar JSON (180s cache, rate-limit safe): today's USD
-    events with actual / forecast / previous and IN LINE / BEAT / MISS tags.
-  * AI interpretation fires ONCE per print (cached in session state).
-    Optional: put OPENAI_API_KEY in .streamlit/secrets.toml — everything
-    else works without a key. Context only, never an entry signal.
-  * Hard NEWS LOCKOUT wired into the verdict: High-impact release ±10 min
-    on the session clock = STAND ASIDE (no off toggle, like your DLL).
+v3.4: Intermarket regime paragraph COMPUTED live every poll (timestamp +
+evidence chips), falls back to labelled sim text only when feed is down.
+Session Feed in live mode shows only real items (quote, FF calendar, wire).
 
-v3.2 fixes the FAKE intermarket cards: GOLD/BTC/ES/CRUDE were hardcoded sim
-constants and the rho bars were typed-in numbers.
-  * Intermarket polls Yahoo v8 for ES=F, GC=F (COMEX gold, same price as
-    MGC on TopstepX), CL=F and BTC-USD, alongside contract/^VXN/DXY/10Y.
-  * rho to NQ is COMPUTED: Pearson on ~60 daily returns (3mo window),
-    trade-date aligned (evening futures opens snap to the next trade date).
-  * LIVE / SIM badge; sim fallback values clearly labelled; rho tagged
-    'rho60d' (real) vs 'rhosim' (scenario).
-  * Prices remain Yahoo delayed ~10-15m. True TopstepX live ticks would be a
-    separate upgrade (needs your TopstepX API key).
-  * News desk: Google News + CNBC RSS, 180s cache, keyword auto-tags
-    labelled as estimates, saved headlines survive.
+v3.3: NEWS DECODER — Forex Factory calendar JSON (180s cache), actual vs
+forecast tags, AI read once per print (OPENAI_API_KEY in
+.streamlit/secrets.toml — optional), hard NEWS LOCKOUT ±10 min in verdict.
+
+v3.2: TRUE TAPE — live Yahoo v8 intermarket (ES/GC/CL/BTC + VXN/DXY/10Y),
+computed ρ60d, LIVE/SIM badges, never an unlabelled fake price.
 """
 
 import email.utils
@@ -418,14 +413,14 @@ with st.container():
     if c3.button("⟳ Refresh feed + wire"):
         build_payload.clear()
         build_news.clear()
-    c4.caption("Prices: Yahoo delayed ~10–15m · NQ/VXN/DXY/10Y + ES/GC/CL/BTC live · ρ = 60d daily returns · Wire: RSS 180s · Cal: FF 180s · Regime: computed live")
+    c4.caption("Prices: Yahoo delayed ~10–15m · ρ = 60d · Wire: RSS 180s · Cal: FF 180s · Regime: live · Co-pilot: browser TTS")
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NQ COMMAND · Haroon — True Tape + Live Regime</title>
+<title>NQ COMMAND · Haroon — True Tape + Voice Co-Pilot</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -474,6 +469,8 @@ body{background:var(--bg0);color:var(--ink);font-family:var(--disp);font-size:15
 .btn:active{transform:translateY(0)}
 .btn.primary{background:linear-gradient(120deg,rgba(57,198,255,.2),rgba(228,85,247,.2));border-color:rgba(57,198,255,.5)}
 .btn.icon{padding:8px 11px}
+.btn.mic-on{border-color:var(--mag);color:var(--mag);box-shadow:0 0 16px rgba(228,85,247,.4);animation:micpulse 1s infinite}
+@keyframes micpulse{0%,100%{box-shadow:0 0 8px rgba(228,85,247,.3)}50%{box-shadow:0 0 20px rgba(228,85,247,.6)}}
 .btn:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 .wrap{max-width:1560px;margin:0 auto;padding:86px 20px 40px}
 .verdict{border-radius:16px;padding:20px 24px;margin-bottom:18px;border:1px solid;position:relative;overflow:hidden;animation:rise .6s cubic-bezier(.2,.8,.2,1) both}
@@ -569,7 +566,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:3px solid var(
 .meter i{display:block;height:100%;width:0;transition:width .4s}
 .meter.dll i{background:linear-gradient(90deg,var(--amber),var(--bear))}
 .meter.dtp i{background:linear-gradient(90deg,var(--bull),var(--lime))}
-.mlabel{font-family:var(--mono);font-size:11px;color:var(--mut);display:flex;justify-content:space-between}
+.mlabel{font-family:var(--mono);font-size:11px;color:var(--mut);display:flex;justify-content:space-between;align-items:center}
 .newsctl{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
 .chip{font-family:var(--mono);font-size:11px;padding:6px 12px;border-radius:999px;border:1px solid var(--line2);background:var(--bg1);color:var(--mut);cursor:pointer;transition:all .15s}
 .chip.on{color:var(--ink);border-color:var(--cyan);background:rgba(57,198,255,.1)}
@@ -648,6 +645,20 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:3px solid var(
 .feedlines .ok{color:var(--bull)}.feedlines .bad{color:var(--bear)}
 .wirestat{font-family:var(--mono);font-size:11px;padding:4px 10px;border-radius:6px;border:1px solid var(--bull);color:var(--bull)}
 .wirestat.sim{border-color:var(--amber);color:var(--amber)}
+.copwave{display:flex;gap:4px;align-items:flex-end;height:26px;margin:10px 0}
+.copwave i{width:5px;height:6px;border-radius:3px;background:var(--line2);transition:background .2s}
+.copwave.on i{background:linear-gradient(180deg,var(--cyan),var(--mag));animation:wave .7s ease-in-out infinite}
+.copwave.on i:nth-child(2){animation-delay:.1s}.copwave.on i:nth-child(3){animation-delay:.2s}
+.copwave.on i:nth-child(4){animation-delay:.3s}.copwave.on i:nth-child(5){animation-delay:.4s}
+@keyframes wave{0%,100%{height:6px}50%{height:24px}}
+.clog{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;padding-right:6px;margin-top:6px}
+.crow{display:grid;grid-template-columns:64px 1fr;gap:10px;font-family:var(--mono);font-size:11px;color:var(--mut);
+  background:var(--bg1);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.crow span:first-child{color:var(--cyan)}
+.crow.crit{border-color:rgba(255,84,112,.4);color:var(--ink)}
+.crow.crit span:first-child{color:var(--bear)}
+.crow.you{border-color:rgba(228,85,247,.4)}
+.crow.you span:first-child{color:var(--mag)}
 .why{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
 .why pre{font-family:var(--mono);font-size:12px;background:var(--bg1);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;color:var(--mut);line-height:1.7}
 .why pre .bad{color:var(--bear)}.why pre .good{color:var(--bull)}.why pre .hl{color:var(--cyan)}
@@ -671,15 +682,16 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
   <div class="logo">
     <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-    NQ&nbsp;COMMAND <small>/ HAROON · v3.4 TRUE-TAPE + LIVE REGIME</small>
+    NQ&nbsp;COMMAND <small>/ HAROON · v3.5 TRUE-TAPE + CO-PILOT</small>
   </div>
   <span class="pill" id="sessionPill">—</span>
   <span class="clock" id="clock">—</span>
   <span class="pill warn" id="livePill">CONNECTING…</span>
+  <span class="pill" id="copilotPill">🎙 —</span>
   <span class="pill" id="autoPill">poll —</span>
   <div class="spacer"></div>
   <button class="btn icon" id="pauseBtn" title="Pause / resume sim tape (fallback only)">⏸</button>
-  <button class="btn icon" id="soundBtn" title="Mute all sounds">🔊</button>
+  <button class="btn icon" id="soundBtn" title="Mute ALL sound (pings + voice)">🔊</button>
 </header>
 
 <div class="wrap">
@@ -817,11 +829,12 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       <div class="card d1">
         <h3><span class="dot" style="background:var(--bull);box-shadow:0 0 8px var(--bull)"></span> Data Pipeline · how it is live</h3>
         <div class="pipe">
-          <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F (COMEX gold — same price as MGC), CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. Intermarket ρ = Pearson on ~60 daily returns. The regime read below the grid is computed live from these inputs.</span></div>
-          <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h window) and CNBC Tech RSS, deduped, 180s cache. Sentiment/impact auto-tagged from keywords — verify before trading.</span></div>
-          <div class="st"><span class="n">3</span><span><b>Pump.</b> A 0-px fragment posts both into this iframe every poll; your sliders and saved headlines survive.</span></div>
-          <div class="st"><span class="n">4</span><span><b>Calendar + Decoder.</b> Forex Factory JSON (180s cache): actual vs forecast tags. AI read fires once per print (OPENAI_API_KEY in .streamlit/secrets.toml — optional). High-impact ±10 min = hard NEWS LOCKOUT in the verdict.</span></div>
-          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → labelled SIM CONTEXT. Prices down → labelled SIM TAPE. Never a dead panel — and never an unlabelled fake price.</span></div>
+          <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F, CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. ρ = Pearson on ~60 daily returns. Regime read computed live from these inputs.</span></div>
+          <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h) and CNBC Tech RSS, deduped, 180s cache. Auto-tags are estimates — verify before trading.</span></div>
+          <div class="st"><span class="n">3</span><span><b>Pump.</b> A 0-px fragment posts into this iframe every poll; sliders and saved headlines survive.</span></div>
+          <div class="st"><span class="n">4</span><span><b>Calendar + Decoder.</b> Forex Factory JSON (180s): actual vs forecast tags. AI read once per print (OPENAI_API_KEY optional). High-impact ±10 min = hard NEWS LOCKOUT.</span></div>
+          <div class="st"><span class="n">5</span><span><b>Co-Pilot.</b> Browser-native TTS speaks tier flips, lockouts, guard lift, prints, bullets, DLL/DTP. Priority queue + cooldown. Push-to-talk ASK answers status/DLL/bullets/next release. 🔊 mutes all.</span></div>
+          <div class="st err"><span class="n">!</span><span><b>Fallback.</b> Wire down → SIM CONTEXT. Prices down → SIM TAPE. TTS unsupported → labelled N/A. Never an unlabelled fake.</span></div>
         </div>
         <div class="feedlines" id="feedLines"></div>
         <div class="toggle" style="margin-top:8px"><span>Use live feed when available</span><label class="sw"><input type="checkbox" id="feedT" checked><i></i></label></div>
@@ -883,6 +896,29 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
         <div class="meter dtp"><i id="dtpBar"></i></div>
       </div>
 
+      <div class="card d4">
+        <h3><span class="dot" style="background:var(--mag);box-shadow:0 0 8px var(--mag)"></span> Co-Pilot · Voice Desk
+          <span class="wirestat sim" id="copStat">…</span></h3>
+        <div class="toggle"><span>Voice callouts</span><label class="sw"><input type="checkbox" id="voiceT" checked><i></i></label></div>
+        <div class="ctl"><label>Voice</label><select id="voiceSel"></select></div>
+        <div class="ctl"><label>Rate <output id="vRateOut">1.0×</output></label>
+          <input type="range" id="vRateR" min="0.7" max="1.4" step="0.05" value="1.02"></div>
+        <div class="ctl"><label>Volume <output id="vVolOut">90%</output></label>
+          <input type="range" id="vVolR" min="0" max="1" step="0.05" value="0.9"></div>
+        <div class="ctl"><label>Pitch <output id="vPitchOut">1.0</output></label>
+          <input type="range" id="vPitchR" min="0.6" max="1.6" step="0.1" value="1"></div>
+        <div class="ctl"><label>Verbosity</label>
+          <select id="vVerbSel"><option value="critical">Critical only</option><option value="standard" selected>Standard</option><option value="full">Full desk</option></select></div>
+        <div class="ctl"><label>Min gap between callouts <output id="vCoolOut">12s</output></label>
+          <input type="range" id="vCoolR" min="4" max="60" step="2" value="12"></div>
+        <div class="toggle"><span>Read AI decoder aloud</span><label class="sw"><input type="checkbox" id="vReadT" checked><i></i></label></div>
+        <div class="copwave" id="copWave"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="row"><button class="btn" id="armBtn">⚡ Arm</button><button class="btn" id="testBtn">🔊 Test</button></div>
+        <div class="row" style="margin-top:8px"><button class="btn" id="deskBtn">📋 Desk read</button><button class="btn" id="askBtn">🎙 Ask</button></div>
+        <div class="mlabel" style="margin-top:10px"><span>Callout log</span><button class="chip" id="copClear">clear</button></div>
+        <div class="clog" id="copLog"></div>
+      </div>
+
       <div class="card d5">
         <h3><span class="dot" style="background:var(--cyan)"></span> Actions</h3>
         <div class="row"><button class="btn" id="resetBtn">↺ Reset</button><button class="btn" id="randBtn">🎲 Shuffle</button></div>
@@ -890,7 +926,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
       </div>
     </aside>
   </div>
-  <footer>PRICES: YAHOO DELAYED ~10–15M (NQ · VXN · DXY · 10Y · ES · GC · CL · BTC) · ρ = 60D DAILY RETURNS · REGIME: LIVE COMPUTED READ · WIRE: GOOGLE NEWS + CNBC RSS (180s) · CAL: FOREX FACTORY JSON (180s) · AI DECODER: CONTEXT ONLY · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
+  <footer>PRICES: YAHOO DELAYED ~10–15M · ρ = 60D · REGIME: LIVE COMPUTED · WIRE: RSS 180s · CAL: FF JSON 180s · AI DECODER: CONTEXT ONLY · CO-PILOT: BROWSER TTS (FREE) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
 </div>
 <div class="toasts" id="toasts"></div>
 
@@ -905,7 +941,8 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 
 const DEF={scenario:'today',tf:'5m',mode:'fixed',spike:5,extreme:30,simMin:620,guard:true,meanRev:true,
   candles:true,ma20:true,ma200:true,vwap:true,guides:true,stop:25,ct:1,pnl:0,bullets:[false,false],sound:true,
-  live:true,speed:1,tvol:1,useFeed:true};
+  live:true,speed:1,tvol:1,useFeed:true,
+  voice:true,vRate:1.02,vVol:0.9,vPitch:1,vVerb:'standard',vCool:12,vReadAI:true,vName:''};
 let S=Object.assign({},DEF,{bullets:[false,false]});
 let saved={};
 try{const h=JSON.parse(localStorage.getItem(LS)||'null');if(h&&h.S)S=Object.assign(S,h.S);if(h&&h.saved)saved=h.saved;}catch(e){}
@@ -1193,6 +1230,7 @@ function renderVerdict(){const v=verdict();const el=$('#verdict');
  const t=v.e.tier+(S.mode==='legacy'?9:0);
  if(lastTier!==null&&t!==lastTier){ping(660);setTimeout(function(){ping(880)},120);}
  lastTier=t;
+ copilotScan();
 }
 
 const dpr=()=>Math.min(2,window.devicePixelRatio||1);
@@ -1324,7 +1362,112 @@ function renderCal(){const el=$('#calList');if(!el)return;
   :'<b>🧠 AI DECODER:</b> '+(c.events.some(e=>e.actual)
     ?'numbers are in — interpretation pending (check OPENAI_API_KEY in .streamlit/secrets.toml).'
     :'armed — fires once when the first actual lands. Numbers + tags above work without a key.');}
-/* ---------- v3.4 LIVE REGIME — computed every poll from real inputs ---------- */
+
+/* ---------- v3.5 VOICE CO-PILOT ---------- */
+const COP={armed:false,queue:[],lastSpeak:0,log:[],prev:null,listening:false,rec:null};
+function vSupported(){return 'speechSynthesis' in window}
+function copilotLog(text,prio){COP.log.unshift({t:new Date().toLocaleTimeString('en-US',{timeZone:'America/New_York',hour12:false}),text,prio});
+ if(COP.log.length>40)COP.log.length=40;renderCopLog()}
+function renderCopLog(){const el=$('#copLog');if(!el)return;
+ el.innerHTML=COP.log.length?COP.log.map(l=>'<div class="crow'+(l.prio===3?' crit':l.prio===0?' you':'')+'"><span>'+esc(l.t)+'</span><span>'+esc(l.text)+'</span></div>').join('')
+ :'<div class="crow"><span>—</span><span>Callouts will appear here.</span></div>'}
+function copilotPill(){const p=$('#copilotPill'),st=$('#copStat'),w=$('#copWave');
+ const speaking=vSupported()&&speechSynthesis.speaking;
+ let txt,cls;
+ if(!vSupported()){txt='🎙 N/A';cls='pill'}
+ else if(!S.sound||!S.voice){txt='🎙 OFF';cls='pill'}
+ else if(!COP.armed){txt='🎙 CLICK TO ARM';cls='pill warn'}
+ else if(COP.listening){txt='🎙 LISTENING';cls='pill data'}
+ else if(speaking){txt='🎙 SPEAKING';cls='pill live'}
+ else{txt='🎙 ARMED';cls='pill live'}
+ if(p){p.textContent=txt;p.className=cls}
+ if(st){st.className='wirestat'+(vSupported()&&S.voice&&S.sound&&COP.armed?'':' sim');
+  st.textContent=vSupported()?(COP.armed?'BROWSER TTS · ARMED':'BROWSER TTS · CLICK TO ARM'):'TTS UNSUPPORTED'}
+ if(w)w.classList.toggle('on',speaking);
+ const ab=$('#askBtn');if(ab)ab.classList.toggle('mic-on',COP.listening)}
+function armVoice(){if(COP.armed||!vSupported())return;COP.armed=true;
+ try{speechSynthesis.getVoices()}catch(e){}
+ copilotLog('Voice armed — callouts live.',1);copilotPill()}
+function say(text,prio){
+ if(!S.sound||!S.voice||!vSupported()||!COP.armed)return;
+ const min=S.vVerb==='critical'?3:S.vVerb==='standard'?2:1;
+ if(prio<min)return;
+ COP.queue.push({text,prio,ts:Date.now()/1000});
+ COP.queue.sort((a,b)=>b.prio-a.prio||a.ts-b.ts);
+ if(COP.queue.length>6)COP.queue.length=6;
+ pumpSpeech()}
+function pumpSpeech(){
+ if(!vSupported()||speechSynthesis.speaking||!COP.queue.length)return;
+ const now=Date.now()/1000;
+ COP.queue=COP.queue.filter(q=>q.prio===3||now-q.ts<45);
+ const idx=COP.queue.findIndex(q=>q.prio===3||now-COP.lastSpeak>=S.vCool);
+ if(idx<0)return;
+ const q=COP.queue.splice(idx,1)[0];
+ const u=new SpeechSynthesisUtterance(q.text);
+ u.rate=S.vRate;u.volume=S.vVol;u.pitch=S.vPitch;
+ const vs=speechSynthesis.getVoices();
+ const v=vs.find(x=>x.name===S.vName)||vs.find(x=>/en[-_]US/i.test(x.lang))||vs[0];
+ if(v)u.voice=v;
+ u.onend=function(){copilotPill();setTimeout(pumpSpeech,150)};
+ u.onerror=function(){copilotPill();setTimeout(pumpSpeech,150)};
+ COP.lastSpeak=now;
+ try{speechSynthesis.speak(u)}catch(e){}
+ copilotLog(q.text,q.prio);copilotPill()}
+function copilotScan(){
+ if(!vSupported())return;
+ const e=engine(),v=verdict(),lk=newsLock(),nw=newsWarn();
+ const dll=S.pnl<=0?Math.min(500,-S.pnl):0;
+ const dllBand=dll>=500?3:dll>=400?2:dll>=250?1:0;
+ const dtp=S.pnl>=750?3:S.pnl>=600?2:S.pnl>=375?1:0;
+ const used=S.bullets.filter(Boolean).length;
+ const pre=S.guard&&S.simMin<600;
+ const calSig=FEED.cal?FEED.cal.events.filter(x=>x.actual).map(x=>x.title+':'+x.actual).join('|'):'';
+ const cur={tier:e.tier,lock:lk?lk.title+lk.min:'',pre,used,dllBand,dtpBand,sq:e.squeeze,calSig,ai:FEED.calai||''};
+ const p=COP.prev;
+ if(p){
+  if(cur.lock&&cur.lock!==p.lock){const ev=newsLock();say('News lockout. '+ev.title+' at '+fmtTime(ev.min)+'. No entries until '+fmtTime(ev.min+10)+'.',3)}
+  if(!cur.lock&&p.lock)say('Lockout clear. Trade the structure, not the spike.',3);
+  if(p.pre&&!cur.pre){let m="Ten o'clock. Guard lifted. Rules on.";if(nw)m+=' '+nw.title+' on the wire. Let the first five minute candle close.';say(m,3)}
+  if(cur.tier!==p.tier)say('Fear tier '+cur.tier+'. '+TIER_NAMES[cur.tier].split(' ').slice(1).join(' ')+'. Shorts '+v.shortP+'. Longs '+v.longP+'.',2);
+  if(cur.used>p.used)say(cur.used>=2?'Both bullets spent. Observe only.':'Bullet '+cur.used+' spent. '+(2-cur.used)+' left.',cur.used>=2?3:2);
+  if(cur.dllBand>p.dllBand)say(cur.dllBand===3?'Daily loss limit hit. Session locked. Close the charts.':cur.dllBand===2?'Daily loss at '+dll+' of 500 dollars. Stand down unless A plus.':'Daily loss at '+dll+' of 500 dollars. Halfway. Tighten up.',cur.dllBand===3?3:2);
+  if(cur.dtpBand>p.dtpBand)say(cur.dtpBand===3?'Daily take profit hit. Session locked. Well done. Stop trading.':'Profit at '+S.pnl+' of 750 dollars. Protect it.',cur.dtpBand===3?3:2);
+  if(cur.sq&&!p.sq&&cur.tier>=1)say('Squeeze risk. Yields and dollar both soft. Do not chase lows.',2);
+  if(cur.calSig!==p.calSig){const old=new Set(p.calSig.split('|'));
+   FEED.cal.events.filter(x=>x.actual&&!old.has(x.title+':'+x.actual)).forEach(x=>{say(x.title+' actual '+x.actual+' versus '+(x.forecast||'—')+' expected. '+x.tag.toLowerCase()+'.',2)})}
+  if(S.vReadAI&&cur.ai&&cur.ai!==p.ai)say('Decoder read. '+cur.ai.replace(/\n/g,' ').slice(0,420),2);
+ }
+ COP.prev=cur}
+function deskRead(){const v=verdict();const dll=Math.max(0,-S.pnl),dtp=Math.max(0,S.pnl),nx=nextRelease();
+ say(v.title+'. Shorts '+v.shortP+'. Longs '+v.longP+'. Size '+(S.stop>25?1:S.ct)+' micro, stop '+S.stop+' points. '
+  +(2-S.bullets.filter(Boolean).length)+' bullets left. Loss '+dll+' of 500. Profit '+dtp+' of 750.'
+  +(nx?' Next release '+nx.title+' at '+fmtTime(nx.min)+'.':''),3)}
+function fillVoices(){const sel=$('#voiceSel');if(!sel||!vSupported())return;const vs=speechSynthesis.getVoices();
+ sel.innerHTML=vs.length?vs.map(v=>'<option value="'+esc(v.name)+'">'+esc(v.name)+' · '+esc(v.lang)+'</option>').join(''):'<option value="">System default</option>';
+ if(S.vName&&vs.some(v=>v.name===S.vName))sel.value=S.vName;else if(vs.length){S.vName=sel.value}}
+function askDash(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!SR){toast('Speech recognition needs Chrome or Edge.');return}
+ if(COP.listening){try{COP.rec.stop()}catch(e){}return}
+ const r=new SR();COP.rec=r;r.lang='en-US';r.interimResults=false;r.maxAlternatives=1;
+ COP.listening=true;copilotPill();toast('Listening… try: status, DLL, bullets, next release, desk read');
+ r.onresult=function(ev){answerDash(ev.results[0][0].transcript.toLowerCase())};
+ r.onend=function(){COP.listening=false;copilotPill()};
+ r.onerror=function(){COP.listening=false;copilotPill()};
+ try{r.start()}catch(e){COP.listening=false;copilotPill()}}
+function answerDash(t){copilotLog('YOU: '+t,0);
+ const e=engine(),dll=Math.max(0,-S.pnl),dtp=Math.max(0,S.pnl),used=S.bullets.filter(Boolean).length,nx=nextRelease(),lk=newsLock();let m;
+ if(/dll|loss|drawdown/.test(t))m='Daily loss '+dll+' of 500 dollars.'+(dll>=500?' Limit hit. Locked.':'');
+ else if(/dtp|profit|target/.test(t))m='Profit '+dtp+' of 750 dollars.'+(dtp>=750?' Target hit. Locked.':'');
+ else if(/bullet|trades left|how many/.test(t))m=(2-used)+' bullets left.'+(used>=2?' Observe only.':'');
+ else if(/next|release|calendar|data/.test(t))m=nx?('Next release '+nx.title+' at '+fmtTime(nx.min)+'.'):'No more high or medium impact releases today.';
+ else if(/lock|news/.test(t))m=lk?('News lockout active until '+fmtTime(lk.min+10)+'.'):'No news lockout active.';
+ else if(/desk|read|brief|summary/.test(t)){deskRead();return}
+ else if(/mute|quiet|silence/.test(t)){S.sound=false;$('#soundBtn').textContent='🔇';try{speechSynthesis.cancel()}catch(e){}persist();copilotPill();toast('Muted.');return}
+ else if(/tier|status|fear|vxn/.test(t))m='Tier '+e.tier+', '+TIER_NAMES[e.tier]+'. VXN '+fmt(e.v,1)+', delta '+fmt(e.d,1)+' percent. Shorts '+verdict().shortP+'.';
+ else m='I heard: '+t+'. Try: status, DLL, bullets, next release, desk read, or mute.';
+ say(m,3)}
+
+/* ---------- v3.4 LIVE REGIME ---------- */
 function liveRegime(){
  const sc=activeSC(),e=engine();
  const nqPrev=(FEED.levels?FEED.levels.prev:sc.gap[1])||1;
@@ -1521,7 +1664,9 @@ $('#pnlUp').onclick=()=>{S.pnl+=25;renderRisk();renderVerdict();persist()};
 $('#pnlIn').onchange=e=>{S.pnl=+e.target.value||0;renderRisk();renderVerdict();persist()};
 $('#b0').onclick=()=>{S.bullets[0]=!S.bullets[0];renderRisk();renderVerdict();persist();ping(440)};
 $('#b1').onclick=()=>{S.bullets[1]=!S.bullets[1];renderRisk();renderVerdict();persist();ping(440)};
-$('#soundBtn').onclick=()=>{S.sound=!S.sound;$('#soundBtn').textContent=S.sound?'🔊':'🔇';persist();if(S.sound)ping(660)};
+$('#soundBtn').onclick=()=>{S.sound=!S.sound;$('#soundBtn').textContent=S.sound?'🔊':'🔇';
+ if(!S.sound){try{speechSynthesis.cancel()}catch(e){}COP.queue=[]}
+ persist();copilotPill();if(S.sound)ping(660)};
 $('#resetBtn').onclick=()=>{undoSnap=JSON.parse(JSON.stringify(S));const savedSnap=JSON.parse(JSON.stringify(saved));
  S=Object.assign({},DEF,{bullets:[false,false]});saved={};syncInputs();syncScen();update(true);
  toast('Reset to defaults',function(){S=undoSnap;saved=savedSnap;syncInputs();syncScen();update(true)})};
@@ -1529,7 +1674,7 @@ $('#randBtn').onclick=()=>{const ks=Object.keys(SC);S.scenario=ks[Math.floor(Mat
  S.spike=+(2+Math.random()*8).toFixed(1);S.extreme=Math.round(24+Math.random()*12);
  syncInputs();syncScen();update(true);ping(600);toast('Shuffled: '+SC[S.scenario].label)};
 $('#pngBtn').onclick=()=>{download('NQ_'+(effLive()?FEED.contract:'sim')+'_'+S.tf+'.png',$('#nqChart').toDataURL('image/png'));toast('Chart PNG exported')};
-$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},wire:{ok:wireLive(),items:FEED.news.length,ts:FEED.newsTs},cal:{ok:!!FEED.cal,events:FEED.cal?FEED.cal.events.length:0,ai:!!FEED.calai},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
+$('#jsonBtn').onclick=()=>{const v=verdict();const blob=new Blob([JSON.stringify({settings:S,verdict:{title:v.title,short:v.shortP,long:v.longP},feed:{ok:effLive(),contract:FEED.contract,ts:FEED.ts},wire:{ok:wireLive(),items:FEED.news.length,ts:FEED.newsTs},cal:{ok:!!FEED.cal,events:FEED.cal?FEED.cal.events.length:0,ai:!!FEED.calai},copilot:{armed:COP.armed,voice:S.voice,log:COP.log.slice(0,10)},savedHeadlines:Object.keys(saved).filter(k=>saved[k])},null,2)],{type:'application/json'});
  download('nq_snapshot.json',URL.createObjectURL(blob));toast('Snapshot JSON exported')};
 $$('.tab').forEach(t=>t.onclick=()=>{$$('.tab').forEach(x=>x.classList.toggle('on',x===t));
  ['macro','news','tech','inter'].forEach(k=>$('#tab-'+k).hidden=k!==t.dataset.tab);
@@ -1558,12 +1703,35 @@ $('#techList').addEventListener('click',e=>{
 const wrap=$('#chartWrap');
 wrap.addEventListener('pointermove',e=>{const r=wrap.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top};drawMain()});
 wrap.addEventListener('pointerleave',()=>{mouse=null;drawMain()});
+
+/* co-pilot controls */
+$('#voiceT').onchange=e=>{S.voice=e.target.checked;if(!S.voice){try{speechSynthesis.cancel()}catch(e2){}COP.queue=[]}copilotPill();persist()};
+$('#voiceSel').onchange=e=>{S.vName=e.target.value;persist()};
+$('#vRateR').oninput=e=>{S.vRate=+e.target.value;$('#vRateOut').textContent=S.vRate.toFixed(2)+'×';persist()};
+$('#vVolR').oninput=e=>{S.vVol=+e.target.value;$('#vVolOut').textContent=Math.round(S.vVol*100)+'%';persist()};
+$('#vPitchR').oninput=e=>{S.vPitch=+e.target.value;$('#vPitchOut').textContent=S.vPitch.toFixed(1);persist()};
+$('#vVerbSel').onchange=e=>{S.vVerb=e.target.value;persist()};
+$('#vCoolR').oninput=e=>{S.vCool=+e.target.value;$('#vCoolOut').textContent=S.vCool+'s';persist()};
+$('#vReadT').onchange=e=>{S.vReadAI=e.target.checked;persist()};
+$('#armBtn').onclick=()=>{armVoice();say('Co-pilot online. NQ command ready.',3)};
+$('#testBtn').onclick=()=>{armVoice();say('Voice check. Rate '+S.vRate.toFixed(1)+'. Volume '+Math.round(S.vVol*100)+' percent.',3)};
+$('#deskBtn').onclick=()=>{armVoice();deskRead()};
+$('#askBtn').onclick=()=>{armVoice();askDash()};
+$('#copClear').onclick=()=>{COP.log=[];renderCopLog()};
+window.addEventListener('pointerdown',function(){armVoice()},{once:true});
+window.addEventListener('beforeunload',function(){try{speechSynthesis.cancel()}catch(e){}});
+if(vSupported()){speechSynthesis.onvoiceschanged=fillVoices;fillVoices()}
+
 function syncInputs(){$('#modeSel').value=S.mode;$('#spikeR').value=S.spike;$('#spikeOut').textContent=S.spike+'%';
  $('#extR').value=S.extreme;$('#extOut').textContent=S.extreme;$('#meanRevT').checked=S.meanRev;$('#guardT').checked=S.guard;
  $('#feedT').checked=S.useFeed;$('#tfSel').value=S.tf;$('#timeR').value=S.simMin;$('#styleT').checked=S.candles;
  $('#ma20T').checked=S.ma20;$('#ma200T').checked=S.ma200;$('#vwapT').checked=S.vwap;$('#guidesT').checked=S.guides;
  $('#liveT').checked=S.live;$('#spdR').value=S.speed;$('#spdOut').textContent=S.speed.toFixed(1)+'×';
- $('#tvolR').value=S.tvol;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×';$('#soundBtn').textContent=S.sound?'🔊':'🔇'}
+ $('#tvolR').value=S.tvol;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×';$('#soundBtn').textContent=S.sound?'🔊':'🔇';
+ $('#voiceT').checked=S.voice;$('#vRateR').value=S.vRate;$('#vRateOut').textContent=S.vRate.toFixed(2)+'×';
+ $('#vVolR').value=S.vVol;$('#vVolOut').textContent=Math.round(S.vVol*100)+'%';
+ $('#vPitchR').value=S.vPitch;$('#vPitchOut').textContent=S.vPitch.toFixed(1);
+ $('#vVerbSel').value=S.vVerb;$('#vCoolR').value=S.vCool;$('#vCoolOut').textContent=S.vCool+'s';$('#vReadT').checked=S.vReadAI}
 new ResizeObserver(()=>{drawMain();renderTiles()}).observe(wrap);
 
 function intake(p){onFeed(p)}
@@ -1581,11 +1749,11 @@ setInterval(()=>{const now=performance.now();let dt=clamp((now-lastT)/1000,0,.5)
  if(effLive()){const rem=Math.max(0,FEED.poll-(Date.now()/1000-FEED.ts));
   $('#barCd').innerHTML='next poll <b>'+Math.ceil(rem)+'s</b>';}
  else{const L=liveStore[liveKey()];$('#barCd').innerHTML='sim bar <b>'+Math.max(0,barSec()-L.el).toFixed(0)+'s</b>';}
- renderFeedLines();
+ renderFeedLines();pumpSpeech();copilotPill();
  wireTick++;if(wireTick%30===0&&!$('#tab-tech').hidden)renderTech();
  if(wireTick%15===0){renderCal();renderVerdict();if(!$('#tab-inter').hidden)renderInter();}
 },1000);
-syncInputs();syncScen();update(true);
+syncInputs();syncScen();update(true);renderCopLog();copilotPill();
 })();
 </script>
 </body>
