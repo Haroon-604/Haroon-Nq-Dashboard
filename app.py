@@ -1828,16 +1828,6 @@ window.addEventListener('pointerdown',function(){armVoice()},{once:true});
 window.addEventListener('beforeunload',function(){try{speechSynthesis.cancel()}catch(e){}});
 if(vSupported()){speechSynthesis.onvoiceschanged=fillVoices;fillVoices()}
 
-function syncInputs(){$('#modeSel').value=S.mode;$('#spikeR').value=S.spike;$('#spikeOut').textContent=S.spike+'%';
- $('#extR').value=S.extreme;$('#extOut').textContent=S.extreme;$('#meanRevT').checked=S.meanRev;$('#guardT').checked=S.guard;
- $('#feedT').checked=S.useFeed;$('#tfSel').value=S.tf;$('#timeR').value=S.simMin;$('#styleT').checked=S.candles;
- $('#ma20T').checked=S.ma20;$('#ma200T').checked=S.ma200;$('#vwapT').checked=S.vwap;$('#guidesT'].checked=S.guides;
- $('#liveT').checked=S.live;$('#spdR').value=S.speed;$('#spdOut').textContent=S.speed.toFixed(1)+'×';
- $('#tvolR'].value=S.tvol;$('#tvolOut').textContent=S.tvol.toFixed(1)+'×';$('#soundBtn').textContent=S.sound?'🔊':'🔇';
- $('#voiceT').checked=S.voice;$('#vRateR').value=S.vRate;$('#vRateOut').textContent=S.vRate.toFixed(2)+'×';
- $('#vVolR').value=S.vVol;$('#vVolOut').textContent=Math.round(S.vVol*100)+'%';
- $('#vPitchR').value=S.vPitch;$('#vPitchOut').textContent=S.vPitch.toFixed(1);
- $('#vVerbSel').value=S.vVerb;$('#vCoolR').value=S.vCool;$('#vCoolOut').textContent=S.vCool+'s';$('#vReadT').checked=S.vReadAI}
 new ResizeObserver(()=>{drawMain();renderTiles()}).observe(wrap);
 
 function intake(p){onFeed(p)}
