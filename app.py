@@ -52,6 +52,46 @@ from concurrent.futures import ThreadPoolExecutor
 import streamlit as st
 import streamlit.components.v1 as components
 
+# ---------- FlashAlpha Gamma Panel ----------
+FA_BASE = "https://lab.flashalpha.com"
+
+@st.cache_data(ttl=600, show_spinner=False)
+def get_flashalpha(symbol: str = "SPY"):
+    api_key = st.secrets.get("FLASHALPHA_API_KEY") if hasattr(st, "secrets") else None
+    if not api_key:
+        return None
+    try:
+        url = f"{FA_BASE}/v1/stock/{symbol}/summary"
+        req = urllib.request.Request(url, headers={"X-Api-Key": api_key})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            if resp.getcode() == 429:
+                st.warning("⚠️ FlashAlpha quota used up — resets 00:00 UTC.")
+                return None
+            return json.loads(resp.read().decode())
+    except Exception as e:
+        st.warning(f"FlashAlpha fetch failed: {e}")
+        return None
+
+def render_gamma_panel():
+    data = get_flashalpha("SPY")
+    if not data:
+        st.info("FlashAlpha panel offline — check Secrets / quota.")
+        return
+    exp = data.get("exposure", {})
+    regime = exp.get("regime", "unknown")
+    icon = {"positive_gamma": "🟢", "negative_gamma": "🔴"}.get(regime, "⚪")
+
+    st.subheader(f"{icon} SPY Gamma Regime (FlashAlpha)")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Net GEX", f"${exp.get('net_gex', 0)/1e9:,.2f}B")
+    c2.metric("Gamma Flip", exp.get("gamma_flip") or exp.get("gamma_flip_status", "n/a"))
+    c3.metric("Call Wall", exp.get("call_wall"))
+    c4.metric("Put Wall", exp.get("put_wall"))
+
+    if regime == "positive_gamma":
+        st.success("Positive gamma → dealers DAMP moves. Range-bound — green light for MR setups.")
+    elif regime == "negative_gamma":
+        st.error("Negative gamma → dealers AMPLIFY moves. Breakout-prone — skip MR or stay 1 MNQ.")
 st.set_page_config(page_title="NQ COMMAND · Haroon", page_icon="📊",
                   layout="wide", initial_sidebar_state="collapsed")
 
@@ -1905,3 +1945,4 @@ def _bare_fallback() -> None:
 
 if __name__ == "__main__":
     _bare_fallback()
+    render_gamma_panel()
