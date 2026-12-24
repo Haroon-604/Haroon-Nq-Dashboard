@@ -1840,3 +1840,9 @@ def _bare_fallback() -> None:
 
 if __name__ == "__main__":
     _bare_fallback()
+def _fa_key():
+    try:
+        k = st.secrets.get("FLASHALPHA_KEY")      # ← WRONG NAME
+    except Exception:
+        k = None
+    return k or os.environ.get("FLASHALPHA_KEY")  # ← WRONG NAME
