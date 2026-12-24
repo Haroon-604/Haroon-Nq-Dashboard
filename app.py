@@ -119,15 +119,12 @@ def _quote(sym: str):
     return r
 
 def _dkey(t: int) -> str:
-    """Trade-date key (ET). Evening futures opens (>=17:00 ET) belong to the
-    next trade date; this also snaps BTC's 00:00-UTC bars onto the same grid."""
     lt = time.gmtime(t - 18000)
     if lt.tm_hour >= 17:
         return time.strftime("%Y-%m-%d", time.gmtime(t - 18000 + 86400))
     return time.strftime("%Y-%m-%d", lt)
 
 def _im(sym: str):
-    """3mo daily quote + date->close map for real correlation math."""
     r = _chart(sym, "1d", "3mo")
     cs = r["candles"]
     if len(cs) >= 2 and cs[-2]["c"]:
@@ -139,7 +136,6 @@ def _im(sym: str):
     return r
 
 def _rho(a: dict, b: dict):
-    """Pearson correlation of daily returns over shared trade dates (~60d)."""
     ks = sorted(set(a) & set(b))[-61:]
     if len(ks) < 22:
         return None
@@ -227,12 +223,11 @@ def build_news():
                         old["ts"] = max(old["ts"], item["ts"])
                     else:
                         merged[item["id"]] = item
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 errs.append(str(e)[:60])
     items = sorted(merged.values(), key=lambda x: -x["ts"])[:60]
     return {"ok": bool(items), "items": items, "ts": time.time(), "errs": errs[:4]}
 
-# ===================== v3.3 NEWS DECODER (calendar + AI) =====================
 FF_CAL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
 def _cal_num(s):
@@ -256,12 +251,12 @@ def _cal_tag(e):
     d = (a - f) / abs(f)
     return "IN LINE" if abs(d) < 0.10 else ("BEAT" if d > 0 else "MISS")
 
-@st.cache_data(ttl=180, show_spinner=False)   # FF allows 2 pulls / 5 min — 180s is safe
+@st.cache_data(ttl=180, show_spinner=False)
 def build_calendar():
     req = urllib.request.Request(FF_CAL, headers=UA)
     with urllib.request.urlopen(req, timeout=9) as r:
         raw = json.load(r)
-    et = time.gmtime(time.time() - 18000)     # same EST convention as _dkey()
+    et = time.gmtime(time.time() - 18000)
     today = time.strftime("%Y-%m-%d", et)
     events = []
     for e in raw:
@@ -318,7 +313,7 @@ def calendar_ai(cal, payload):
         sig = cal.get("today", "") + "|" + "|".join(
             e["title"] + ":" + e["actual"] for e in evs)
         store = st.session_state.setdefault("_calai", {})
-        if sig in store:                      # fires ONCE per print, not per poll
+        if sig in store:
             return store[sig]
         macro = {}
         for k in ("vxn", "dxy", "y10"):
@@ -338,20 +333,17 @@ def calendar_ai(cal, payload):
     except Exception:
         return None
 
-# =================== end v3.3 NEWS DECODER ===================
-
 # ===================== v3.6 GEX (dealer gamma) =====================
 def _fa_key():
-    """Read the FlashAlpha key. Secret is named FLASHALPHA_API_KEY (with a
-    FLASHALPHA_KEY fallback so either name works)."""
+    """Read the FlashAlpha key. Secret is named FLASHALPHA_API_KEY."""
     k = None
     try:
-        k = st.secrets.get("FLASHALPHA_API_KEY") or st.secrets.get("FLASHALPHA_KEY")
+        k = st.secrets.get("FLASHALPHA_API_KEY")
     except Exception:
         k = None
-    return k or os.environ.get("FLASHALPHA_API_KEY") or os.environ.get("FLASHALPHA_KEY")
+    return k or os.environ.get("FLASHALPHA_API_KEY")
 
-@st.cache_data(ttl=1800, show_spinner=False)   # 30min cache — walls move slowly; protects 5/day free quota
+@st.cache_data(ttl=1800, show_spinner=False)   # 30min cache — protects 5/day free quota
 def build_gex(symbol: str = "QQQ"):
     key = _fa_key()
     if not key:
@@ -362,7 +354,7 @@ def build_gex(symbol: str = "QQQ"):
             headers={**UA, "X-Api-Key": key})
         with urllib.request.urlopen(req, timeout=9) as r:
             d = json.load(r)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return {"ok": False, "err": str(e)[:90]}
     src = d.get("data", d) if isinstance(d, dict) else {}
     if not isinstance(src, dict):
@@ -383,7 +375,6 @@ def build_gex(symbol: str = "QQQ"):
             "put_wall": g("put_wall", "put_support"),
             "spot": g("spot", "price", "last"),
             "keys": sorted(src.keys())[:24]}
-
 # =================== end v3.6 GEX ===================
 
 @st.cache_data(ttl=20, show_spinner=False)
@@ -410,7 +401,7 @@ def build_payload(contract: str, poll: int):
         for k, f in futs.items():
             try:
                 payload[k] = f.result()
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 payload[k] = {"ok": False, "err": str(e)[:90]}
                 errs.append(k)
     y = payload.get("y10", {})
@@ -457,7 +448,7 @@ with st.container():
         build_payload.clear()
         build_news.clear()
         build_gex.clear()
-    c4.caption("Prices: Yahoo delayed ~10–15m · ρ = 60d · Wire: RSS 180s · Cal: FF 180s · GEX: FlashAlpha 300s · Regime: live · Co-pilot: browser TTS")
+    c4.caption("Prices: Yahoo delayed ~10–15m · ρ = 60d · Wire: RSS 180s · Cal: FF 180s · GEX: FlashAlpha 30min · Regime: live · Co-pilot: browser TTS")
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -748,7 +739,7 @@ NQ&nbsp;COMMAND <small>/ HAROON · v3.6 TRUE-TAPE + CO-PILOT + GEX</small>
 <main>
 <section id="tab-macro">
 <div class="tiles" id="tiles"></div>
-<div class="card d2" id="chartCard">
+<div class="card d2">
 <h3><span class="dot"></span> <span id="symLabel">NQ=F</span> · <span id="tfLabel">5m</span>
 <span class="livebadge paused" id="liveBadge"><i></i>…</span>
 <span class="cd" id="barCd">next poll <b>—</b></span>
@@ -956,7 +947,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
 </div>
 </aside>
 </div>
-<footer>PRICES: YAHOO DELAYED ~10–15M · ρ = 60D · GEX: FLASHALPHA 300s · REGIME: LIVE COMPUTED · WIRE: RSS 180s · CAL: FF JSON 180s · AI DECODER: CONTEXT ONLY · CO-PILOT: BROWSER TTS (FREE) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
+<footer>PRICES: YAHOO DELAYED ~10–15M · ρ = 60D · GEX: FLASHALPHA 30min · REGIME: LIVE COMPUTED · WIRE: RSS 180s · CAL: FF JSON 180s · AI DECODER: CONTEXT ONLY · CO-PILOT: BROWSER TTS (FREE) · AUTO-TAGS ARE ESTIMATES · HAROON'S RULEBOOK: 2 TRADES / $500 DLL / $750 DTP / 10:00 EST / 1 MNQ &gt;25pt · NOT FINANCIAL ADVICE</footer>
 </div>
 <div class="toasts" id="toasts"></div>
 <script>
@@ -1054,7 +1045,6 @@ tech:[
 {t:'07:20',src:'THE VERGE',imp:'low',sent:'bull',tk:['META','AMZN'],pts:14,hl:'Ad and commerce checks revise up; consumer fears look overdone.',sum:'Respect the tape, not yesterday\'s headline.'}],
 news:[{t:'10:08',tag:'VOL',imp:'med',txt:'Vol crush — gap fully filled.',sub:'shorts covering'}]}
 };
-/* ---------- feed intake ---------- */
 function etDate(t){return new Date(t*1000).toLocaleDateString('en-CA',{timeZone:'America/New_York'})}
 function computeLevels(){const c5=FEED.c5,cD=FEED.cD;if(!c5.length)return null;
 const lastDay=etDate(c5[c5.length-1].t);
@@ -1123,7 +1113,6 @@ const b=$('#liveBadge');b.className='livebadge'+(live?'':' paused');
 b.innerHTML='<i></i>'+(live?'LIVE·DELAYED':'SIM');
 $('#autoPill').textContent='poll '+FEED.poll+'s';
 }
-/* ---------- sim engine ---------- */
 function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 function pathAt(k,t){for(let i=0;i<k.length-1;i++){const a=k[i],b=k[i+1];if(t>=a[0]&&t<=b[0]){const u=(t-a[0])/(b[0]-a[0]||1),s=u*u*(3-2*u);return a[1]+(b[1]-a[1])*s}}return k[k.length-1][1]}
 function genCandles(k,n,vol,seed){const r=mulberry(seed);const out=[];let prev=pathAt(k,0);
@@ -1162,7 +1151,6 @@ const m20=ma(full,20),m200=ma(full,200),vw=vwapArr(full);
 const N=S.tf==='D'?130:150;const st=Math.max(0,full.length-N);
 const out={c:full.slice(st),m20:m20.slice(st),m200:m200.slice(st),vw:vw.slice(st),tfMin};
 cache[key]=out;return out}
-/* ---------- v3.3 calendar helpers ---------- */
 function calEvents(){return (FEED.cal&&FEED.cal.events)||[]}
 function newsLock(){const c=FEED.cal;if(!c)return null;
 return calEvents().find(e=>e.impact==='High'&&e.date===c.today&&Math.abs(S.simMin-e.min)<=10)||null}
@@ -1305,7 +1293,7 @@ ctx.save();ctx.shadowColor=col;ctx.shadowBlur=14;ctx.strokeStyle=col;ctx.lineWid
 ctx.strokeRect(X(i)-Math.max(2,plotW/N*.4),Y(Math.max(x.o,x.c))-1,Math.max(4,plotW/N*.8),Math.max(2,Math.abs(Y(x.o)-Y(x.c)))+2);ctx.restore();}
 ctx.fillStyle='#5b6b8c';
 for(let i=0;i<N;i+=Math.ceil(N/6)){let lbl;
-if(c[i].t){lbl=new Date(c[i].t*1000).toLocaleString('en-US',{timeZone:'America/New_York',month:S.tf==='D'?'short':undefined,day:S.tf==='D'?'numeric':undefined,hour:S.tf==='D'?'undefined':'2-digit',minute:S.tf==='D'?'undefined':'2-digit',hour12:false})}
+if(c[i].t){lbl=new Date(c[i].t*1000).toLocaleString('en-US',{timeZone:'America/New_York',month:S.tf==='D'?'short':undefined,day:S.tf==='D'?'numeric':undefined,hour:S.tf==='D'?undefined:'2-digit',minute:S.tf==='D'?undefined:'2-digit',hour12:false})}
 else{let m=(S.simMin-(N-1-i)*sr.tfMin)%1440;if(m<0)m+=1440;lbl=fmtTime(m)}
 ctx.fillText(lbl,X(i)-16,h-6)}
 const last=c[N-1],up=last.c>=last.o,ly=Y(last.c);
@@ -1344,7 +1332,7 @@ renderGauge();
 function renderGauge(){const sc=activeSC();let g=$('#gaugeCard');
 if(!g){g=document.createElement('div');g.id='gaugeCard';g.className='card d2';g.style.marginTop='14px';
 g.innerHTML='<h3><span class="dot" style="background:var(--mag);box-shadow:0 0 8px var(--mag)"></span> Fear Gauge · VXN</h3><div class="gaugebox"><svg viewBox="0 0 220 132" width="230" id="gsvg"></svg><div class="gval" id="gval"></div><div class="gdelta" id="gdelta"></div><div class="gzones"><span style="color:var(--bull)">&lt;18 calm</span><span style="color:var(--amber)">18–26 elevated</span><span style="color:var(--bear)">26–30 hot</span><span style="color:var(--mag)">30+ extreme</span></div></div>';
-$('#tab-macro').insertBefore(g,$('#chartCard'));
+$('#tab-macro').insertBefore(g,$('#tab-macro').children[1]);
 const svg=$('#gsvg'),cx=110,cy=110,r=86;
 const pt=(a,rr)=>[cx+rr*Math.cos(a),cy+rr*Math.sin(a)];
 const arc=(v0,v1,col)=>{const a0=Math.PI+(v0/40)*Math.PI,a1=Math.PI+(v1/40)*Math.PI;
@@ -1363,8 +1351,11 @@ $('#gdelta').className='gdelta '+(sc.vxnD>=0?'dn':'up');
 function renderGex(){let g=$('#gexCard');
 if(!g){g=document.createElement('div');g.id='gexCard';g.className='card d3';g.style.marginTop='14px';
 g.innerHTML='<h3><span class="dot" style="background:var(--gold);box-shadow:0 0 8px var(--gold)"></span> Dealer GEX · QQQ→NQ <span class="wirestat sim" id="gexStat">…</span></h3><div id="gexBody"></div>';
-const cc=$('#chartCard');
-$('#tab-macro').insertBefore(g,cc?cc.nextSibling:null);}
+// FIXED: Insert directly after the chart card so it always appears under the chart
+const chartCard = $('#tab-macro .card.d2');
+if(chartCard && chartCard.length) chartCard.after(g);
+else $('#tab-macro').append(g);
+}
 const stt=$('#gexStat'),body=$('#gexBody');if(!body)return;
 const G=FEED.gex;
 if(!G){stt.className='wirestat sim';stt.textContent='GEX OFFLINE';
@@ -1410,11 +1401,10 @@ return '<div class="news"><span class="t">'+fmtTime(e.min)+'</span><div class="t
 +'<small>A '+(e.actual?esc(e.actual):'—')+' · F '+esc(e.forecast||'—')+' · P '+esc(e.previous||'—')
 +' · '+esc(e.tag)+'</small></div><span class="imp '+ic+'">'+e.impact.toUpperCase()+'</span></div>'}).join('');
 ai.innerHTML=FEED.calai
-?'<b>🧠 AI DECODER · CONTEXT, NOT A SIGNAL:</b><br>'+esc(FEED.calai).replace(/\n/g,'<br>')
+?'<b>🧠 AI DECODER · CONTEXT, NOT A SIGNAL:</b><br>'+esc(FEED.calai).replace(/\\n/g,'<br>')
 :'<b>🧠 AI DECODER:</b> '+(c.events.some(e=>e.actual)
 ?'numbers are in — interpretation pending (check OPENAI_API_KEY in .streamlit/secrets.toml).'
 :'armed — fires once when the first actual lands. Numbers + tags above work without a key.');}
-/* ---------- v3.5 VOICE CO-PILOT ---------- */
 const COP={armed:false,queue:[],lastSpeak:0,log:[],prev:null,listening:false,rec:null};
 function vSupported(){return 'speechSynthesis' in window}
 function copilotLog(text,prio){COP.log.unshift({t:new Date().toLocaleTimeString('en-US',{timeZone:'America/New_York',hour12:false}),text,prio});
@@ -1488,7 +1478,7 @@ if(cur.dtpBand>p.dtpBand)say(cur.dtpBand===3?'Daily take profit hit. Session loc
 if(cur.sq&&!p.sq&&cur.tier>=1)say('Squeeze risk. Yields and dollar both soft. Do not chase lows.',2);
 if(cur.calSig!==p.calSig){const old=new Set(p.calSig.split('|'));
 FEED.cal.events.filter(x=>x.actual&&!old.has(x.title+':'+x.actual)).forEach(x=>{say(x.title+' actual '+x.actual+' versus '+(x.forecast||'—')+' expected. '+x.tag.toLowerCase()+'.',2)})}
-if(S.vReadAI&&cur.ai&&cur.ai!==p.ai)say('Decoder read. '+cur.ai.replace(/\n/g,' ').slice(0,420),2);
+if(S.vReadAI&&cur.ai&&cur.ai!==p.ai)say('Decoder read. '+cur.ai.replace(/\\n/g,' ').slice(0,420),2);
 }
 COP.prev=cur}
 function deskRead(){const v=verdict();const dll=Math.max(0,-S.pnl),dtp=Math.max(0,S.pnl),nx=nextRelease();
@@ -1519,7 +1509,6 @@ else if(/mute|quiet|silence/.test(t)){S.sound=false;$('#soundBtn').textContent='
 else if(/tier|status|fear|vxn/.test(t))m='Tier '+e.tier+', '+TIER_NAMES[e.tier]+'. VXN '+fmt(e.v,1)+', delta '+fmt(e.d,1)+' percent. Shorts '+verdict().shortP+'.';
 else m='I heard: '+t+'. Try: status, DLL, bullets, next release, desk read, or mute.';
 say(m,3)}
-/* ---------- v3.4 LIVE REGIME ---------- */
 function liveRegime(){
 const sc=activeSC(),e=engine();
 const nqPrev=(FEED.levels?FEED.levels.prev:sc.gap[1])||1;
@@ -1754,7 +1743,6 @@ if(hl&&hl.dataset.link){window.open(hl.dataset.link,'_blank','noopener');ping(76
 const wrap=$('#chartWrap');
 wrap.addEventListener('pointermove',e=>{const r=wrap.getBoundingClientRect();mouse={x:e.clientX-r.left,y:e.clientY-r.top};drawMain()});
 wrap.addEventListener('pointerleave',()=>{mouse=null;drawMain()});
-/* co-pilot controls */
 $('#voiceT').onchange=e=>{S.voice=e.target.checked;if(!S.voice){try{speechSynthesis.cancel()}catch(e2){}COP.queue=[]}copilotPill();persist()};
 $('#voiceSel').onchange=e=>{S.vName=e.target.value;persist()};
 $('#vRateR').oninput=e=>{S.vRate=+e.target.value;$('#vRateOut').textContent=S.vRate.toFixed(2)+'×';persist()};
@@ -1840,9 +1828,3 @@ def _bare_fallback() -> None:
 
 if __name__ == "__main__":
     _bare_fallback()
-def _fa_key():
-    try:
-        k = st.secrets.get("FLASHALPHA_KEY")      # ← WRONG NAME
-    except Exception:
-        k = None
-    return k or os.environ.get("FLASHALPHA_KEY")  # ← WRONG NAME
