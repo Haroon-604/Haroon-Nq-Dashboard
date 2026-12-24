@@ -2,7 +2,6 @@
 """
 NQ COMMAND · Haroon — v3.6 "TRUE TAPE + VOICE CO-PILOT + GEX"
 Streamlit entry point: app.py
-
 v3.6 adds DEALER GAMMA EXPOSURE (GEX):
 * FlashAlpha API fetches QQQ gamma levels (5min cache to protect free tier).
 * Levels auto-convert to NQ futures space via spot ratio.
@@ -11,33 +10,28 @@ v3.6 adds DEALER GAMMA EXPOSURE (GEX):
 * Voice co-pilot speaks regime flips.
 * Verdict trace chip shows GEX status.
 * Graceful fallback: if API down or no key, dashboard continues with labelled offline note.
-
 v3.5 adds the VOICE CO-PILOT (browser-native, no installs, no API key):
 * Event-driven spoken callouts: tier flips, news lockout start/clear,
-  10:00 guard lift, calendar prints (actual vs forecast), bullets spent,
-  DLL/DTP band crossings and locks, squeeze risk. Priority queue +
-  cooldown so it co-pilots, never chatters.
+10:00 guard lift, calendar prints (actual vs forecast), bullets spent,
+DLL/DTP band crossings and locks, squeeze risk. Priority queue +
+cooldown so it co-pilots, never chatters.
 * Reads the AI News Decoder aloud (toggle). Manual DESK READ + TEST.
 * Two-way: push-to-talk ASK (Chrome/Edge SpeechRecognition) answers
-  status / DLL / DTP / bullets / next release / lockout / desk read / mute.
+status / DLL / DTP / bullets / next release / lockout / desk read / mute.
 * Permanent control rail: voice on/off, voice picker, rate, volume, pitch,
-  verbosity, cooldown, read-AI toggle, arm/test/desk/ask/clear + callout log.
-* Top-bar 🔇 mutes pings AND voice in one action. Browser autoplay rule:
-  voice arms on first click (or the ⚡ ARM button) — pill shows the state.
+verbosity, cooldown, read-AI toggle, arm/test/desk/ask/clear + callout log.
+* Top-bar 🔊 mutes pings AND voice in one action. Browser autoplay rule:
+voice arms on first click (or the ⚡ ARM button) — pill shows the state.
 * Graceful: unsupported browser → labelled N/A, everything else still works.
-
 v3.4: Intermarket regime paragraph COMPUTED live every poll (timestamp +
 evidence chips), falls back to labelled sim text only when feed is down.
 Session Feed in live mode shows only real items (quote, FF calendar, wire).
-
 v3.3: NEWS DECODER — Forex Factory calendar JSON (180s cache), actual vs
 forecast tags, AI read once per print (OPENAI_API_KEY in
 .streamlit/secrets.toml — optional), hard NEWS LOCKOUT ±10 min in verdict.
-
 v3.2: TRUE TAPE — live Yahoo v8 intermarket (ES/GC/CL/BTC + VXN/DXY/10Y),
 computed ρ60d, LIVE/SIM badges, never an unlabelled fake price.
 """
-
 import email.utils
 import hashlib
 import json
@@ -48,7 +42,6 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -57,42 +50,40 @@ st.set_page_config(page_title="NQ COMMAND · Haroon", page_icon="📊",
 
 st.markdown("""
 <style>
-    #MainMenu, footer, header {visibility:hidden; height:0 !important;}
-    [data-testid="stAppViewContainer"], [data-testid="stHeader"] {background:#05070d;}
-    .block-container {padding:0 !important; max-width:100% !important;}
-    iframe {display:block; width:100%; border:none;}
-    [data-testid="stAppViewContainer"] ::-webkit-scrollbar {width:10px;}
-    [data-testid="stAppViewContainer"] ::-webkit-scrollbar-track {background:#0a0f1c;}
-    [data-testid="stAppViewContainer"] ::-webkit-scrollbar-thumb {
-        background:linear-gradient(180deg,#27395c,#3a2a55); border-radius:6px;}
-    div[data-testid="stVerticalBlock"] {background:#0a0f1c; border-bottom:1px solid #1d2a44;
-        padding:10px 18px; gap:14px; align-items:flex-end;}
-    label[data-testid="stWidgetLabel"] p {color:#8fa0bd !important; font-size:11px !important;
-        letter-spacing:1.5px; text-transform:uppercase; font-family:monospace;}
-    div[data-baseweb="select"] > div {background:#0e1526 !important; border-color:#27395c !important;
-        color:#e9edf6 !important; font-family:monospace;}
-    button[kind="secondary"] {background:#121b30 !important; border:1px solid #27395c !important;
-        color:#39c6ff !important; font-family:monospace;}
-    [data-testid="stCaptionContainer"] p {color:#5b6b8c !important; font-family:monospace;}
+#MainMenu, footer, header {visibility:hidden; height:0 !important;}
+[data-testid="stAppViewContainer"], [data-testid="stHeader"] {background:#05070d;}
+.block-container {padding:0 !important; max-width:100% !important;}
+iframe {display:block; width:100%; border:none;}
+[data-testid="stAppViewContainer"] ::-webkit-scrollbar {width:10px;}
+[data-testid="stAppViewContainer"] ::-webkit-scrollbar-track {background:#0a0f1c;}
+[data-testid="stAppViewContainer"] ::-webkit-scrollbar-thumb {
+background:linear-gradient(180deg,#27395c,#3a2a55); border-radius:6px;}
+div[data-testid="stVerticalBlock"] {background:#0a0f1c; border-bottom:1px solid #1d2a44;
+padding:10px 18px; gap:14px; align-items:flex-end;}
+label[data-testid="stWidgetLabel"] p {color:#8fa0bd !important; font-size:11px !important;
+letter-spacing:1.5px; text-transform:uppercase; font-family:monospace;}
+div[data-baseweb="select"] > div {background:#0e1526 !important; border-color:#27395c !important;
+color:#e9edf6 !important; font-family:monospace;}
+button[kind="secondary"] {background:#121b30 !important; border:1px solid #27395c !important;
+color:#39c6ff !important; font-family:monospace;}
+[data-testid="stCaptionContainer"] p {color:#5b6b8c !important; font-family:monospace;}
 </style>
 """, unsafe_allow_html=True)
 
 WATCH = ["NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO"]
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-      "Accept": "*/*"}
-
+"(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+"Accept": "*/*"}
 BEAR_WORDS = ["fall", "drop", "slump", "cut", "miss", "warn", "probe", "antitrust",
-              "lawsuit", "downgrade", "selloff", "sell-off", "fear", "recall", "layoff",
-              "ban", "curb", "tumble", "sink", "slide", "plunge", "loss", "delay",
-              "halt", "investigation", "tariff", "weak", "slow", "scrutiny", "fine"]
+"lawsuit", "downgrade", "selloff", "sell-off", "fear", "recall", "layoff",
+"ban", "curb", "tumble", "sink", "slide", "plunge", "loss", "delay",
+"halt", "investigation", "tariff", "weak", "slow", "scrutiny", "fine"]
 BULL_WORDS = ["rise", "jump", "beat", "rally", "surge", "upgrade", "record", "boost",
-              "gain", "buy", "expand", "launch", "win", "approval", "soar", "climb",
-              "rebound", "growth", "profit", "deal", "partner", "breakthrough", "strong",
-              "raise", "bull", "optimis", "outperform"]
+"gain", "buy", "expand", "launch", "win", "approval", "soar", "climb",
+"rebound", "growth", "profit", "deal", "partner", "breakthrough", "strong",
+"raise", "bull", "optimis", "outperform"]
 HIGH_WORDS = ["earnings", "guidance", "antitrust", "fed", "ban", "lawsuit", "downgrade",
-              "upgrade", "forecast", "recall", "merger", "acqui", "ceo", "layoff"]
-
+"upgrade", "forecast", "recall", "merger", "acqui", "ceo", "layoff"]
 
 def _chart(sym: str, interval: str, rng: str):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
@@ -116,7 +107,6 @@ def _chart(sym: str, interval: str, rng: str):
     return {"ok": True, "sym": sym, "candles": out, "price": price,
             "prev": meta.get("chartPreviousClose"), "err": None}
 
-
 def _quote(sym: str):
     r = _chart(sym, "1d", "5d")
     cs = r["candles"]
@@ -128,7 +118,6 @@ def _quote(sym: str):
         r["chg"], r["last"] = 0.0, r["price"]
     return r
 
-
 def _dkey(t: int) -> str:
     """Trade-date key (ET). Evening futures opens (>=17:00 ET) belong to the
     next trade date; this also snaps BTC's 00:00-UTC bars onto the same grid."""
@@ -136,7 +125,6 @@ def _dkey(t: int) -> str:
     if lt.tm_hour >= 17:
         return time.strftime("%Y-%m-%d", time.gmtime(t - 18000 + 86400))
     return time.strftime("%Y-%m-%d", lt)
-
 
 def _im(sym: str):
     """3mo daily quote + date->close map for real correlation math."""
@@ -149,7 +137,6 @@ def _im(sym: str):
         r["last"], r["chg"] = r["price"], 0.0
     r["map"] = {_dkey(c["t"]): c["c"] for c in cs}
     return r
-
 
 def _rho(a: dict, b: dict):
     """Pearson correlation of daily returns over shared trade dates (~60d)."""
@@ -173,7 +160,6 @@ def _rho(a: dict, b: dict):
     cv = sum((xa[i] - ma) * (xb[i] - mb) for i in range(n))
     return round(cv / (va * vb) ** 0.5, 2)
 
-
 def _tag(title: str):
     low = title.lower()
     b = sum(1 for w in BEAR_WORDS if w in low)
@@ -184,7 +170,6 @@ def _tag(title: str):
     imp = "high" if (strength >= 2 or any(w in low for w in HIGH_WORDS)) else (
         "med" if score != 0 else "low")
     return sent, strength, imp
-
 
 def _rss(url: str, default_src: str, tickers: list, strip_source: bool):
     req = urllib.request.Request(url, headers=UA)
@@ -217,7 +202,6 @@ def _rss(url: str, default_src: str, tickers: list, strip_source: bool):
         })
     return out
 
-
 @st.cache_data(ttl=180, show_spinner=False)
 def build_news():
     jobs = []
@@ -248,10 +232,8 @@ def build_news():
     items = sorted(merged.values(), key=lambda x: -x["ts"])[:60]
     return {"ok": bool(items), "items": items, "ts": time.time(), "errs": errs[:4]}
 
-
 # ===================== v3.3 NEWS DECODER (calendar + AI) =====================
 FF_CAL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-
 
 def _cal_num(s):
     if not s:
@@ -265,7 +247,6 @@ def _cal_num(s):
     except ValueError:
         return None
 
-
 def _cal_tag(e):
     a, f = _cal_num(e.get("actual")), _cal_num(e.get("forecast"))
     if a is None:
@@ -274,7 +255,6 @@ def _cal_tag(e):
         return "RELEASED"
     d = (a - f) / abs(f)
     return "IN LINE" if abs(d) < 0.10 else ("BEAT" if d > 0 else "MISS")
-
 
 @st.cache_data(ttl=180, show_spinner=False)   # FF allows 2 pulls / 5 min — 180s is safe
 def build_calendar():
@@ -298,7 +278,6 @@ def build_calendar():
     return {"ok": True, "today": today, "now": et.tm_hour * 60 + et.tm_min,
             "events": events, "ts": time.time()}
 
-
 SYSTEM_CAL = (
     "You are NEWS DECODER inside NQ COMMAND, Haroon's NQ/MNQ futures dashboard "
     "(5m chart, 20/200 MA, mean-reversion-only regime). HARD RULES override everything: "
@@ -312,7 +291,6 @@ SYSTEM_CAL = (
     "first 5m candle close'; flag holiday-thin liquidity when relevant. If everything is "
     "in line: 'no edge from the print itself'. Context only - NEVER give entry signals."
 )
-
 
 def _llm(messages):
     key = None
@@ -331,7 +309,6 @@ def _llm(messages):
                  "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)["choices"][0]["message"]["content"].strip()
-
 
 def calendar_ai(cal, payload):
     try:
@@ -361,34 +338,35 @@ def calendar_ai(cal, payload):
     except Exception:
         return None
 
-
 # =================== end v3.3 NEWS DECODER ===================
-
 
 # ===================== v3.6 GEX (dealer gamma) =====================
 def _fa_key():
-    """Read the FlashAlpha API key from Streamlit Secrets (named FLASHALPHA_API_KEY)."""
+    """Read the FlashAlpha key. Secret is named FLASHALPHA_API_KEY (with a
+    FLASHALPHA_KEY fallback so either name works)."""
+    k = None
     try:
-        k = st.secrets.get("FLASHALPHA_API_KEY")
+        k = st.secrets.get("FLASHALPHA_API_KEY") or st.secrets.get("FLASHALPHA_KEY")
     except Exception:
         k = None
-    return k or os.environ.get("FLASHALPHA_API_KEY")
+    return k or os.environ.get("FLASHALPHA_API_KEY") or os.environ.get("FLASHALPHA_KEY")
 
-
-@st.cache_data(ttl=300, show_spinner=False)   # walls move slowly; 5min protects free-tier quota
+@st.cache_data(ttl=1800, show_spinner=False)   # 30min cache — walls move slowly; protects 5/day free quota
 def build_gex(symbol: str = "QQQ"):
     key = _fa_key()
     if not key:
         return {"ok": False, "err": "no FLASHALPHA_API_KEY in secrets"}
-    req = urllib.request.Request(
-        "https://lab.flashalpha.com/v1/stock/" + symbol + "/summary",
-        headers={**UA, "X-Api-Key": key})
-    with urllib.request.urlopen(req, timeout=9) as r:
-        d = json.load(r)
+    try:
+        req = urllib.request.Request(
+            "https://lab.flashalpha.com/v1/stock/" + symbol + "/summary",
+            headers={**UA, "X-Api-Key": key})
+        with urllib.request.urlopen(req, timeout=9) as r:
+            d = json.load(r)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "err": str(e)[:90]}
     src = d.get("data", d) if isinstance(d, dict) else {}
     if not isinstance(src, dict):
         src = {}
-
     def g(*names):
         for n in names:
             v = src.get(n)
@@ -397,7 +375,6 @@ def build_gex(symbol: str = "QQQ"):
             if v is not None:
                 return v
         return None
-
     return {"ok": True, "sym": symbol, "ts": time.time(),
             "regime": g("gamma_regime", "regime", "net_gex_label"),
             "net_gex": g("net_gex", "gex"),
@@ -407,9 +384,7 @@ def build_gex(symbol: str = "QQQ"):
             "spot": g("spot", "price", "last"),
             "keys": sorted(src.keys())[:24]}
 
-
 # =================== end v3.6 GEX ===================
-
 
 @st.cache_data(ttl=20, show_spinner=False)
 def build_payload(contract: str, poll: int):
@@ -472,7 +447,6 @@ def build_payload(contract: str, poll: int):
     payload["ok"] = bool(payload.get("c5", {}).get("ok")
                          and payload["c5"].get("candles"))
     return payload
-
 
 with st.container():
     c1, c2, c3, c4 = st.columns([2, 2, 2, 3])
@@ -774,7 +748,7 @@ NQ&nbsp;COMMAND <small>/ HAROON · v3.6 TRUE-TAPE + CO-PILOT + GEX</small>
 <main>
 <section id="tab-macro">
 <div class="tiles" id="tiles"></div>
-<div class="card d2">
+<div class="card d2" id="chartCard">
 <h3><span class="dot"></span> <span id="symLabel">NQ=F</span> · <span id="tfLabel">5m</span>
 <span class="livebadge paused" id="liveBadge"><i></i>…</span>
 <span class="cd" id="barCd">next poll <b>—</b></span>
@@ -892,7 +866,7 @@ tier = <span class="hl">0</span> calm · <span class="hl">1</span> building · <
 <div class="pipe">
 <div class="st"><span class="n">1</span><span><b>Prices.</b> Server polls Yahoo v8 (no key): contract, ^VXN, DXY, 10Y, ES=F, GC=F, CL=F, BTC-USD + 8 mega-caps. Delayed ~10–15 min. ρ = Pearson on ~60 daily returns. Regime read computed live from these inputs.</span></div>
 <div class="st"><span class="n">2</span><span><b>Wire.</b> Google News RSS per ticker + Nasdaq/semis (48h) and CNBC Tech RSS, deduped, 180s cache. Auto-tags are estimates — verify before trading.</span></div>
-<div class="st"><span class="n">3</span><span><b>GEX.</b> FlashAlpha API (5min cache, QQQ→NQ conversion). Dealer gamma levels drawn on chart. Graceful fallback if API down or no key.</span></div>
+<div class="st"><span class="n">3</span><span><b>GEX.</b> FlashAlpha API (30min cache, QQQ→NQ conversion). Dealer gamma levels drawn on chart. Graceful fallback if API down or no key.</span></div>
 <div class="st"><span class="n">4</span><span><b>Pump.</b> A 0-px fragment posts into this iframe every poll; sliders and saved headlines survive.</span></div>
 <div class="st"><span class="n">5</span><span><b>Calendar + Decoder.</b> Forex Factory JSON (180s): actual vs forecast tags. AI read once per print (OPENAI_API_KEY optional). High-impact ±10 min = hard NEWS LOCKOUT.</span></div>
 <div class="st"><span class="n">6</span><span><b>Co-Pilot.</b> Browser-native TTS speaks tier flips, lockouts, guard lift, prints, bullets, DLL/DTP, GEX regime. Priority queue + cooldown. Push-to-talk ASK answers status/DLL/bullets/next release. 🔊 mutes all.</span></div>
@@ -1069,7 +1043,7 @@ tech:[
 news:[{t:'10:02',tag:'VOL',imp:'high',txt:'VXN extreme — capitulation tier active.',sub:'no new shorts at lows'}]},
 crush:{label:'VOL CRUSH',vxn:19.4,vxnD:-8.9,dxy:105.2,dxyD:-.4,y10:5.06,y10D:.05,
 nq:28520,gap:[28300,28400],low:28290,supply:28600,vol5:16,
-k5:[[0,28300],[.3,28290],[.6,28400],[.85,28480],[1,28520]],kD:[[0,27000],[.7,28100],[1,28520]],volD:130,
+k5:[[0,28290],[.3,28290],[.6,28400],[.85,28480],[1,28520]],kD:[[0,27000],[.7,28100],[1,28520]],volD:130,
 regime:'<b>SQUEEZE / VOL CRUSH.</b> Fear unwinding, shorts covering. Longs with trend; do NOT fade strength.',
 corr:{ES:.96,VXN:-.85,DXY:-.35,'10Y':.2,GC:-.1,CL:.2,BTC:.6},
 im:{ES:7080,ESd:.9,GC:2722,GCd:-.4,CL:73.1,CLd:.9,BTC:101200,BTCd:2.3},
@@ -1331,7 +1305,7 @@ ctx.save();ctx.shadowColor=col;ctx.shadowBlur=14;ctx.strokeStyle=col;ctx.lineWid
 ctx.strokeRect(X(i)-Math.max(2,plotW/N*.4),Y(Math.max(x.o,x.c))-1,Math.max(4,plotW/N*.8),Math.max(2,Math.abs(Y(x.o)-Y(x.c)))+2);ctx.restore();}
 ctx.fillStyle='#5b6b8c';
 for(let i=0;i<N;i+=Math.ceil(N/6)){let lbl;
-if(c[i].t){lbl=new Date(c[i].t*1000).toLocaleString('en-US',{timeZone:'America/New_York',month:S.tf==='D'?'short':undefined,day:S.tf==='D'?'numeric':undefined,hour:S.tf==='D'?undefined:'2-digit',minute:S.tf==='D'?undefined:'2-digit',hour12:false})}
+if(c[i].t){lbl=new Date(c[i].t*1000).toLocaleString('en-US',{timeZone:'America/New_York',month:S.tf==='D'?'short':undefined,day:S.tf==='D'?'numeric':undefined,hour:S.tf==='D'?'undefined':'2-digit',minute:S.tf==='D'?'undefined':'2-digit',hour12:false})}
 else{let m=(S.simMin-(N-1-i)*sr.tfMin)%1440;if(m<0)m+=1440;lbl=fmtTime(m)}
 ctx.fillText(lbl,X(i)-16,h-6)}
 const last=c[N-1],up=last.c>=last.o,ly=Y(last.c);
@@ -1370,7 +1344,7 @@ renderGauge();
 function renderGauge(){const sc=activeSC();let g=$('#gaugeCard');
 if(!g){g=document.createElement('div');g.id='gaugeCard';g.className='card d2';g.style.marginTop='14px';
 g.innerHTML='<h3><span class="dot" style="background:var(--mag);box-shadow:0 0 8px var(--mag)"></span> Fear Gauge · VXN</h3><div class="gaugebox"><svg viewBox="0 0 220 132" width="230" id="gsvg"></svg><div class="gval" id="gval"></div><div class="gdelta" id="gdelta"></div><div class="gzones"><span style="color:var(--bull)">&lt;18 calm</span><span style="color:var(--amber)">18–26 elevated</span><span style="color:var(--bear)">26–30 hot</span><span style="color:var(--mag)">30+ extreme</span></div></div>';
-$('#tab-macro').insertBefore(g,$('#tab-macro').children[1]);
+$('#tab-macro').insertBefore(g,$('#chartCard'));
 const svg=$('#gsvg'),cx=110,cy=110,r=86;
 const pt=(a,rr)=>[cx+rr*Math.cos(a),cy+rr*Math.sin(a)];
 const arc=(v0,v1,col)=>{const a0=Math.PI+(v0/40)*Math.PI,a1=Math.PI+(v1/40)*Math.PI;
@@ -1389,7 +1363,8 @@ $('#gdelta').className='gdelta '+(sc.vxnD>=0?'dn':'up');
 function renderGex(){let g=$('#gexCard');
 if(!g){g=document.createElement('div');g.id='gexCard';g.className='card d3';g.style.marginTop='14px';
 g.innerHTML='<h3><span class="dot" style="background:var(--gold);box-shadow:0 0 8px var(--gold)"></span> Dealer GEX · QQQ→NQ <span class="wirestat sim" id="gexStat">…</span></h3><div id="gexBody"></div>';
-$('#tab-macro').insertBefore(g,$('#tab-macro').children[2]||null);}
+const cc=$('#chartCard');
+$('#tab-macro').insertBefore(g,cc?cc.nextSibling:null);}
 const stt=$('#gexStat'),body=$('#gexBody');if(!body)return;
 const G=FEED.gex;
 if(!G){stt.className='wirestat sim';stt.textContent='GEX OFFLINE';
@@ -1646,7 +1621,7 @@ if(techQ&&(n.hl+' '+(n.sum||'')+' '+(n.tk||[]).join(' ')).toLowerCase().indexOf(
 return true});
 const impR={high:0,med:1,low:2};
 if(techSort==='new')items.sort((a,b)=>b.ts-a.ts);
-if(techSort==='imp')items.sort((a,b)=>impR[a.imp]-impR[a.imp]||b.ts-a.ts);
+if(techSort==='imp')items.sort((a,b)=>impR[a.imp]-impR[b.imp]||b.ts-a.ts);
 if(techSort==='pts')items.sort((a,b)=>Math.abs(b.pts)-Math.abs(a.pts));
 const all=techItems();const nb=all.filter(n=>n.sent==='bull').length,nn=all.filter(n=>n.sent==='neut').length,ns=all.filter(n=>n.sent==='bear').length;
 const tot=Math.max(1,all.length);
@@ -1764,7 +1739,7 @@ $$('.chip[data-tf]').forEach(c=>c.onclick=()=>{techF=c.dataset.tf;$$('.chip[data
 $('#techSearch').oninput=e=>{techQ=e.target.value.toLowerCase();renderTech()};
 $('#techSort').onchange=e=>{techSort=e.target.value;renderTech()};
 $('#techSrc').onchange=e=>{techSrc=e.target.value;renderTech()};
-$('#clearSaved').onclick=()=>{const snap=JSON.parse(JSON.stringify(saved));const had=Object.keys(snap).some(k=>snap[k]);
+$('#clearSaved').onclick=()=>{const snap=JSON.parse(JSON.stringify(saved));const had=Object.keys(snap).some(k=>saved[k]);
 saved={};renderTech();persist();
 if(had)toast('Saved headlines cleared',function(){saved=snap;renderTech();persist()});else toast('Nothing saved yet')};
 $('#techWatch').addEventListener('click',e=>{const w=e.target.closest('[data-wtk]');if(!w)return;
@@ -1822,7 +1797,6 @@ syncInputs();syncScen();update(true);renderCopLog();copilotPill();
 </html>
 """
 
-
 def _pump(payload):
     js = json.dumps(payload)
     components.html(
@@ -1832,12 +1806,10 @@ def _pump(payload):
         height=0,
     )
 
-
 def _pump_full():
     p = dict(build_payload(contract, int(poll)))
     p["calai"] = calendar_ai(p.get("cal") or {}, p)
     _pump(p)
-
 
 if hasattr(st, "fragment"):
     @st.fragment(run_every=int(poll))
@@ -1848,7 +1820,6 @@ else:
     _pump_full()
 
 components.html(HTML, height=2100, scrolling=True)
-
 
 def _bare_fallback() -> None:
     try:
@@ -1866,7 +1837,6 @@ def _bare_fallback() -> None:
     except Exception:
         pass
     print("NQ COMMAND dashboard written to:", out)
-
 
 if __name__ == "__main__":
     _bare_fallback()
