@@ -1,36 +1,29 @@
 # -*- coding: utf-8 -*-
 """
-NQ COMMAND · Haroon — v3.6 "TRUE TAPE + VOICE CO-PILOT + GEX"
+NQ COMMAND · Haroon — v3.6.1 "TRUE TAPE + VOICE CO-PILOT + GEX"
 Streamlit entry point: app.py
+
+v3.6.1 HOTFIX (the TypeError at ratio = nqpx / float(spot)):
+* FlashAlpha sometimes returns spot/levels as strings, dicts or nulls.
+  New _fnum() sanitizer coerces safely; bad values are skipped, never crash.
+* build_gex() sanitizes every numeric field at the source.
+* _pump_full() wrapped in try/except — a bad poll now shows SIM fallback
+  instead of killing the whole dashboard with a red traceback.
+* _chart() hardened against Yahoo returning result:null / short arrays.
+* build_calendar() hardened per-event (one bad row can't kill the feed).
+* JS: GEX card now inserts directly under the chart (was appending to end),
+  newline regexes restored, calendar-flip voice guard added.
+
 v3.6 adds DEALER GAMMA EXPOSURE (GEX):
-* FlashAlpha API fetches QQQ gamma levels (5min cache to protect free tier).
+* FlashAlpha API fetches QQQ gamma levels (30min cache to protect free tier).
 * Levels auto-convert to NQ futures space via spot ratio.
 * Dashed lines drawn on chart: CALL WALL (resist), PUT WALL (support), GAMMA FLIP (0-GEX).
 * GEX card shows regime + actionable read aligned with your rulebook.
-* Voice co-pilot speaks regime flips.
-* Verdict trace chip shows GEX status.
-* Graceful fallback: if API down or no key, dashboard continues with labelled offline note.
-v3.5 adds the VOICE CO-PILOT (browser-native, no installs, no API key):
-* Event-driven spoken callouts: tier flips, news lockout start/clear,
-10:00 guard lift, calendar prints (actual vs forecast), bullets spent,
-DLL/DTP band crossings and locks, squeeze risk. Priority queue +
-cooldown so it co-pilots, never chatters.
-* Reads the AI News Decoder aloud (toggle). Manual DESK READ + TEST.
-* Two-way: push-to-talk ASK (Chrome/Edge SpeechRecognition) answers
-status / DLL / DTP / bullets / next release / lockout / desk read / mute.
-* Permanent control rail: voice on/off, voice picker, rate, volume, pitch,
-verbosity, cooldown, read-AI toggle, arm/test/desk/ask/clear + callout log.
-* Top-bar 🔊 mutes pings AND voice in one action. Browser autoplay rule:
-voice arms on first click (or the ⚡ ARM button) — pill shows the state.
-* Graceful: unsupported browser → labelled N/A, everything else still works.
-v3.4: Intermarket regime paragraph COMPUTED live every poll (timestamp +
-evidence chips), falls back to labelled sim text only when feed is down.
-Session Feed in live mode shows only real items (quote, FF calendar, wire).
-v3.3: NEWS DECODER — Forex Factory calendar JSON (180s cache), actual vs
-forecast tags, AI read once per print (OPENAI_API_KEY in
-.streamlit/secrets.toml — optional), hard NEWS LOCKOUT ±10 min in verdict.
-v3.2: TRUE TAPE — live Yahoo v8 intermarket (ES/GC/CL/BTC + VXN/DXY/10Y),
-computed ρ60d, LIVE/SIM badges, never an unlabelled fake price.
+* Voice co-pilot speaks regime flips. Graceful fallback if API down or no key.
+v3.5 VOICE CO-PILOT (browser-native TTS + push-to-talk ASK).
+v3.4 Intermarket regime computed live every poll.
+v3.3 NEWS DECODER — Forex Factory calendar + optional AI read + NEWS LOCKOUT.
+v3.2 TRUE TAPE — live Yahoo v8 intermarket, computed rho60d, LIVE/SIM badges.
 """
 import email.utils
 import hashlib
@@ -42,12 +35,12 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+
 import streamlit as st
 import streamlit.components.v1 as components
 
 st.set_page_config(page_title="NQ COMMAND · Haroon", page_icon="📊",
                    layout="wide", initial_sidebar_state="collapsed")
-
 st.markdown("""
 <style>
 #MainMenu, footer, header {visibility:hidden; height:0 !important;}
@@ -72,18 +65,32 @@ color:#39c6ff !important; font-family:monospace;}
 
 WATCH = ["NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO"]
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-"(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-"Accept": "*/*"}
+      "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+      "Accept": "*/*"}
 BEAR_WORDS = ["fall", "drop", "slump", "cut", "miss", "warn", "probe", "antitrust",
-"lawsuit", "downgrade", "selloff", "sell-off", "fear", "recall", "layoff",
-"ban", "curb", "tumble", "sink", "slide", "plunge", "loss", "delay",
-"halt", "investigation", "tariff", "weak", "slow", "scrutiny", "fine"]
+              "lawsuit", "downgrade", "selloff", "sell-off", "fear", "recall", "layoff",
+              "ban", "curb", "tumble", "sink", "slide", "plunge", "loss", "delay",
+              "halt", "investigation", "tariff", "weak", "slow", "scrutiny", "fine"]
 BULL_WORDS = ["rise", "jump", "beat", "rally", "surge", "upgrade", "record", "boost",
-"gain", "buy", "expand", "launch", "win", "approval", "soar", "climb",
-"rebound", "growth", "profit", "deal", "partner", "breakthrough", "strong",
-"raise", "bull", "optimis", "outperform"]
+              "gain", "buy", "expand", "launch", "win", "approval", "soar", "climb",
+              "rebound", "growth", "profit", "deal", "partner", "breakthrough", "strong",
+              "raise", "bull", "optimis", "outperform"]
 HIGH_WORDS = ["earnings", "guidance", "antitrust", "fed", "ban", "lawsuit", "downgrade",
-"upgrade", "forecast", "recall", "merger", "acqui", "ceo", "layoff"]
+              "upgrade", "forecast", "recall", "merger", "acqui", "ceo", "layoff"]
+
+
+def _fnum(v):
+    """Safe numeric coercion — THE v3.6.1 FIX. None/dict/list/bool/garbage -> None."""
+    if v is None or isinstance(v, (dict, list, tuple, bool)):
+        return None
+    try:
+        f = float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
 
 def _chart(sym: str, interval: str, rng: str):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
@@ -92,20 +99,35 @@ def _chart(sym: str, interval: str, rng: str):
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=9) as r:
         d = json.load(r)
-    res = d["chart"]["result"][0]
+    chart = d.get("chart") or {}
+    results = chart.get("result") or []
+    if not results:
+        err = chart.get("error") or {}
+        msg = err.get("description") or err.get("code") or "empty result"
+        return {"ok": False, "sym": sym, "candles": [], "price": None,
+                "prev": None, "err": str(msg)[:90]}
+    res = results[0] or {}
     ts = res.get("timestamp") or []
-    q = res["indicators"]["quote"][0]
+    quotes = (res.get("indicators") or {}).get("quote") or [{}]
+    q = quotes[0] or {}
+    opens, highs = q.get("open") or [], q.get("high") or []
+    lows, closes = q.get("low") or [], q.get("close") or []
+    vols = q.get("volume") or []
     out = []
     for i, t in enumerate(ts):
-        o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+        if i >= len(opens) or i >= len(highs) or i >= len(lows) or i >= len(closes):
+            continue
+        o, h, l, c = opens[i], highs[i], lows[i], closes[i]
         if None in (o, h, l, c):
             continue
+        v = vols[i] if i < len(vols) else 0
         out.append({"t": int(t), "o": round(o, 2), "h": round(h, 2),
-                    "l": round(l, 2), "c": round(c, 2), "v": int(q["volume"][i] or 0)})
-    meta = res.get("meta", {})
+                    "l": round(l, 2), "c": round(c, 2), "v": int(v or 0)})
+    meta = res.get("meta") or {}
     price = meta.get("regularMarketPrice") or (out[-1]["c"] if out else None)
-    return {"ok": True, "sym": sym, "candles": out, "price": price,
+    return {"ok": bool(out), "sym": sym, "candles": out, "price": price,
             "prev": meta.get("chartPreviousClose"), "err": None}
+
 
 def _quote(sym: str):
     r = _chart(sym, "1d", "5d")
@@ -118,11 +140,13 @@ def _quote(sym: str):
         r["chg"], r["last"] = 0.0, r["price"]
     return r
 
+
 def _dkey(t: int) -> str:
     lt = time.gmtime(t - 18000)
     if lt.tm_hour >= 17:
         return time.strftime("%Y-%m-%d", time.gmtime(t - 18000 + 86400))
     return time.strftime("%Y-%m-%d", lt)
+
 
 def _im(sym: str):
     r = _chart(sym, "1d", "3mo")
@@ -134,6 +158,7 @@ def _im(sym: str):
         r["last"], r["chg"] = r["price"], 0.0
     r["map"] = {_dkey(c["t"]): c["c"] for c in cs}
     return r
+
 
 def _rho(a: dict, b: dict):
     ks = sorted(set(a) & set(b))[-61:]
@@ -148,13 +173,14 @@ def _rho(a: dict, b: dict):
     n = len(xa)
     if n < 20:
         return None
-    ma, mb = sum(xa) / n, sum(xb) / n
-    va = sum((x - ma) ** 2 for x in xa)
+    ma_, mb = sum(xa) / n, sum(xb) / n
+    va = sum((x - ma_) ** 2 for x in xa)
     vb = sum((x - mb) ** 2 for x in xb)
     if va <= 0 or vb <= 0:
         return None
-    cv = sum((xa[i] - ma) * (xb[i] - mb) for i in range(n))
+    cv = sum((xa[i] - ma_) * (xb[i] - mb) for i in range(n))
     return round(cv / (va * vb) ** 0.5, 2)
+
 
 def _tag(title: str):
     low = title.lower()
@@ -166,6 +192,7 @@ def _tag(title: str):
     imp = "high" if (strength >= 2 or any(w in low for w in HIGH_WORDS)) else (
         "med" if score != 0 else "low")
     return sent, strength, imp
+
 
 def _rss(url: str, default_src: str, tickers: list, strip_source: bool):
     req = urllib.request.Request(url, headers=UA)
@@ -194,9 +221,10 @@ def _rss(url: str, default_src: str, tickers: list, strip_source: bool):
             "ts": int(ts), "src": src.upper()[:24], "imp": imp, "sent": sent,
             "strength": strength, "tk": tickers, "hl": title, "link": link,
             "sum": "via " + src + " · auto-tagged " + sent.upper() +
-                   " · tap headline to open the original article",
+            " · tap headline to open the original article",
         })
     return out
+
 
 @st.cache_data(ttl=180, show_spinner=False)
 def build_news():
@@ -228,7 +256,9 @@ def build_news():
     items = sorted(merged.values(), key=lambda x: -x["ts"])[:60]
     return {"ok": bool(items), "items": items, "ts": time.time(), "errs": errs[:4]}
 
+
 FF_CAL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+
 
 def _cal_num(s):
     if not s:
@@ -242,6 +272,7 @@ def _cal_num(s):
     except ValueError:
         return None
 
+
 def _cal_tag(e):
     a, f = _cal_num(e.get("actual")), _cal_num(e.get("forecast"))
     if a is None:
@@ -251,27 +282,36 @@ def _cal_tag(e):
     d = (a - f) / abs(f)
     return "IN LINE" if abs(d) < 0.10 else ("BEAT" if d > 0 else "MISS")
 
+
 @st.cache_data(ttl=180, show_spinner=False)
 def build_calendar():
     req = urllib.request.Request(FF_CAL, headers=UA)
     with urllib.request.urlopen(req, timeout=9) as r:
         raw = json.load(r)
+    if not isinstance(raw, list):
+        return {"ok": False, "events": [], "err": "bad calendar payload"}
     et = time.gmtime(time.time() - 18000)
     today = time.strftime("%Y-%m-%d", et)
     events = []
     for e in raw:
-        if e.get("country") != "USD" or e.get("impact") == "Holiday":
+        try:
+            if not isinstance(e, dict):
+                continue
+            if e.get("country") != "USD" or e.get("impact") == "Holiday":
+                continue
+            d = e.get("date", "")
+            if d[:10] != today:
+                continue
+            events.append({"min": int(d[11:13]) * 60 + int(d[14:16]), "date": d[:10],
+                           "title": e.get("title", ""), "impact": e.get("impact", "Low"),
+                           "actual": e.get("actual", ""), "forecast": e.get("forecast", ""),
+                           "previous": e.get("previous", ""), "tag": _cal_tag(e)})
+        except Exception:
             continue
-        d = e.get("date", "")
-        if d[:10] != today:
-            continue
-        events.append({"min": int(d[11:13]) * 60 + int(d[14:16]), "date": d[:10],
-                       "title": e.get("title", ""), "impact": e.get("impact", "Low"),
-                       "actual": e.get("actual", ""), "forecast": e.get("forecast", ""),
-                       "previous": e.get("previous", ""), "tag": _cal_tag(e)})
     events.sort(key=lambda x: x["min"])
     return {"ok": True, "today": today, "now": et.tm_hour * 60 + et.tm_min,
             "events": events, "ts": time.time()}
+
 
 SYSTEM_CAL = (
     "You are NEWS DECODER inside NQ COMMAND, Haroon's NQ/MNQ futures dashboard "
@@ -286,6 +326,7 @@ SYSTEM_CAL = (
     "first 5m candle close'; flag holiday-thin liquidity when relevant. If everything is "
     "in line: 'no edge from the print itself'. Context only - NEVER give entry signals."
 )
+
 
 def _llm(messages):
     key = None
@@ -304,6 +345,7 @@ def _llm(messages):
                  "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)["choices"][0]["message"]["content"].strip()
+
 
 def calendar_ai(cal, payload):
     try:
@@ -329,9 +371,10 @@ def calendar_ai(cal, payload):
                     {"role": "user", "content": json.dumps(ctx)}])
         if txt:
             store[sig] = txt
-            return txt
+        return txt
     except Exception:
         return None
+
 
 # ===================== v3.6 GEX (dealer gamma) =====================
 def _fa_key():
@@ -343,7 +386,8 @@ def _fa_key():
         k = None
     return k or os.environ.get("FLASHALPHA_API_KEY")
 
-@st.cache_data(ttl=1800, show_spinner=False)   # 30min cache — protects 5/day free quota
+
+@st.cache_data(ttl=1800, show_spinner=False)   # 30min cache — protects free quota
 def build_gex(symbol: str = "QQQ"):
     key = _fa_key()
     if not key:
@@ -359,6 +403,7 @@ def build_gex(symbol: str = "QQQ"):
     src = d.get("data", d) if isinstance(d, dict) else {}
     if not isinstance(src, dict):
         src = {}
+
     def g(*names):
         for n in names:
             v = src.get(n)
@@ -367,15 +412,18 @@ def build_gex(symbol: str = "QQQ"):
             if v is not None:
                 return v
         return None
+
+    # v3.6.1: sanitize every numeric at the source — dict/str/null can't leak through
     return {"ok": True, "sym": symbol, "ts": time.time(),
             "regime": g("gamma_regime", "regime", "net_gex_label"),
-            "net_gex": g("net_gex", "gex"),
-            "flip": g("gamma_flip", "zero_gamma", "gamma_flip_level"),
-            "call_wall": g("call_wall", "call_resistance"),
-            "put_wall": g("put_wall", "put_support"),
-            "spot": g("spot", "price", "last"),
+            "net_gex": _fnum(g("net_gex", "gex")),
+            "flip": _fnum(g("gamma_flip", "zero_gamma", "gamma_flip_level")),
+            "call_wall": _fnum(g("call_wall", "call_resistance")),
+            "put_wall": _fnum(g("put_wall", "put_support")),
+            "spot": _fnum(g("spot", "price", "last")),
             "keys": sorted(src.keys())[:24]}
 # =================== end v3.6 GEX ===================
+
 
 @st.cache_data(ttl=20, show_spinner=False)
 def build_payload(contract: str, poll: int):
@@ -421,23 +469,38 @@ def build_payload(contract: str, poll: int):
                     corr[lab] = r
             q.pop("map", None)
     payload["imcorr"] = corr
+
+    # ---- v3.6.1 FIXED: the line-430 TypeError ----
     gx = payload.get("gex") if isinstance(payload.get("gex"), dict) else {}
     qqq = payload.get("qqq") if isinstance(payload.get("qqq"), dict) else {}
     c5 = payload.get("c5") if isinstance(payload.get("c5"), dict) else {}
-    nqpx = c5.get("price")
-    spot = gx.get("spot") or (qqq.get("last") if qqq.get("ok") else None)
-    if gx.get("ok") and nqpx and spot:
-        ratio = nqpx / float(spot)
-        for k in ("flip", "call_wall", "put_wall"):
-            if gx.get(k) is not None:
-                gx[k + "_nq"] = round(float(gx[k]) * ratio, 2)
-        gx["ratio"] = round(ratio, 4)
+    nqpx = _fnum(c5.get("price"))
+    spot = _fnum(gx.get("spot"))
+    if spot is None and qqq.get("ok"):
+        spot = _fnum(qqq.get("last"))
+    if gx.get("ok") and nqpx and spot and spot > 0:
+        try:
+            ratio = nqpx / spot
+            for k in ("flip", "call_wall", "put_wall"):
+                lv = _fnum(gx.get(k))
+                if lv is not None:
+                    gx[k + "_nq"] = round(lv * ratio, 2)
+            gx["ratio"] = round(ratio, 4)
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
     payload["gex"] = gx
-    payload["news"] = build_news()
+    # ---- end fix ----
+
+    try:
+        payload["news"] = build_news()
+    except Exception as e:
+        payload["news"] = {"ok": False, "items": [], "ts": time.time(),
+                           "errs": [str(e)[:60]]}
     payload["errs"] = errs
     payload["ok"] = bool(payload.get("c5", {}).get("ok")
                          and payload["c5"].get("candles"))
     return payload
+
 
 with st.container():
     c1, c2, c3, c4 = st.columns([2, 2, 2, 3])
@@ -448,6 +511,7 @@ with st.container():
         build_payload.clear()
         build_news.clear()
         build_gex.clear()
+        build_calendar.clear()
     c4.caption("Prices: Yahoo delayed ~10–15m · ρ = 60d · Wire: RSS 180s · Cal: FF 180s · GEX: FlashAlpha 30min · Regime: live · Co-pilot: browser TTS")
 
 HTML = r"""<!DOCTYPE html>
@@ -716,7 +780,7 @@ footer{margin-top:26px;color:var(--dim);font-size:12px;font-family:var(--mono);t
 <header class="topbar">
 <div class="logo">
 <svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="8" width="5" height="12" rx="1" fill="#ff5470"/><line x1="5.5" y1="4" x2="5.5" y2="23" stroke="#ff5470" stroke-width="1.6"/><rect x="11" y="4" width="5" height="13" rx="1" fill="#3ddc84"/><line x1="13.5" y1="1" x2="13.5" y2="21" stroke="#3ddc84" stroke-width="1.6"/><rect x="19" y="10" width="5" height="9" rx="1" fill="#39c6ff"/><line x1="21.5" y1="6" x2="21.5" y2="23" stroke="#39c6ff" stroke-width="1.6"/></svg>
-NQ&nbsp;COMMAND <small>/ HAROON · v3.6 TRUE-TAPE + CO-PILOT + GEX</small>
+NQ&nbsp;COMMAND <small>/ HAROON · v3.6.1 TRUE-TAPE + CO-PILOT + GEX</small>
 </div>
 <span class="pill" id="sessionPill">—</span>
 <span class="clock" id="clock">—</span>
@@ -1351,10 +1415,9 @@ $('#gdelta').className='gdelta '+(sc.vxnD>=0?'dn':'up');
 function renderGex(){let g=$('#gexCard');
 if(!g){g=document.createElement('div');g.id='gexCard';g.className='card d3';g.style.marginTop='14px';
 g.innerHTML='<h3><span class="dot" style="background:var(--gold);box-shadow:0 0 8px var(--gold)"></span> Dealer GEX · QQQ→NQ <span class="wirestat sim" id="gexStat">…</span></h3><div id="gexBody"></div>';
-// FIXED: Insert directly after the chart card so it always appears under the chart
-const chartCard = $('#tab-macro .card.d2');
-if(chartCard && chartCard.length) chartCard.after(g);
-else $('#tab-macro').append(g);
+// v3.6.1 FIXED: anchor to the chart card itself (querySelector has no .length)
+const chartCard=$('#chartWrap')?$('#chartWrap').closest('.card'):null;
+if(chartCard)chartCard.after(g);else $('#tab-macro').append(g);
 }
 const stt=$('#gexStat'),body=$('#gexBody');if(!body)return;
 const G=FEED.gex;
@@ -1401,7 +1464,7 @@ return '<div class="news"><span class="t">'+fmtTime(e.min)+'</span><div class="t
 +'<small>A '+(e.actual?esc(e.actual):'—')+' · F '+esc(e.forecast||'—')+' · P '+esc(e.previous||'—')
 +' · '+esc(e.tag)+'</small></div><span class="imp '+ic+'">'+e.impact.toUpperCase()+'</span></div>'}).join('');
 ai.innerHTML=FEED.calai
-?'<b>🧠 AI DECODER · CONTEXT, NOT A SIGNAL:</b><br>'+esc(FEED.calai).replace(/\\n/g,'<br>')
+?'<b>🧠 AI DECODER · CONTEXT, NOT A SIGNAL:</b><br>'+esc(FEED.calai).replace(/\n/g,'<br>')
 :'<b>🧠 AI DECODER:</b> '+(c.events.some(e=>e.actual)
 ?'numbers are in — interpretation pending (check OPENAI_API_KEY in .streamlit/secrets.toml).'
 :'armed — fires once when the first actual lands. Numbers + tags above work without a key.');}
@@ -1477,8 +1540,8 @@ if(cur.dllBand>p.dllBand)say(cur.dllBand===3?'Daily loss limit hit. Session lock
 if(cur.dtpBand>p.dtpBand)say(cur.dtpBand===3?'Daily take profit hit. Session locked. Well done. Stop trading.':'Profit at '+S.pnl+' of 750 dollars. Protect it.',cur.dtpBand===3?3:2);
 if(cur.sq&&!p.sq&&cur.tier>=1)say('Squeeze risk. Yields and dollar both soft. Do not chase lows.',2);
 if(cur.calSig!==p.calSig){const old=new Set(p.calSig.split('|'));
-FEED.cal.events.filter(x=>x.actual&&!old.has(x.title+':'+x.actual)).forEach(x=>{say(x.title+' actual '+x.actual+' versus '+(x.forecast||'—')+' expected. '+x.tag.toLowerCase()+'.',2)})}
-if(S.vReadAI&&cur.ai&&cur.ai!==p.ai)say('Decoder read. '+cur.ai.replace(/\\n/g,' ').slice(0,420),2);
+((FEED.cal&&FEED.cal.events)||[]).filter(x=>x.actual&&!old.has(x.title+':'+x.actual)).forEach(x=>{say(x.title+' actual '+x.actual+' versus '+(x.forecast||'—')+' expected. '+x.tag.toLowerCase()+'.',2)})}
+if(S.vReadAI&&cur.ai&&cur.ai!==p.ai)say('Decoder read. '+cur.ai.replace(/\n/g,' ').slice(0,420),2);
 }
 COP.prev=cur}
 function deskRead(){const v=verdict();const dll=Math.max(0,-S.pnl),dtp=Math.max(0,S.pnl),nx=nextRelease();
@@ -1568,7 +1631,7 @@ const rows=[['NQ',sc.nq,(sc.nq-prev)/prev*100,1,null],['ES',sc.im.ES,sc.im.ESd,s
 ['CRUDE',sc.im.CL,sc.im.CLd,sc.corr.CL,'CL'],['BTC',sc.im.BTC,sc.im.BTCd,sc.corr.BTC,'BTC']];
 const st=$('#imStat');if(st){st.className='wirestat'+(live?'':' sim');
 st.textContent=live?'LIVE · YAHOO DELAYED ~10–15M · ρ = 60D DAILY RETURNS':'SIM CONTEXT · STATIC SCENARIO NUMBERS';}
-$('#imGrid').innerHTML=rows.map(r=>{const c=r[3],col=c>=0?'var(--bull)':'var(--bear)';
+$('#imGrid').innerHTML=rows.map(r=>{const c=(r[3]==null?0:r[3]),col=c>=0?'var(--bull)':'var(--bear)';
 const real=live&&r[4]&&FEED.corr&&FEED.corr[r[4]]!=null;
 const lbl=r[4]==null?'ρ ':(real?'ρ60d ':'ρsim ');
 return '<div class="im"><div class="sym">'+r[0]+'</div><div class="val '+(r[2]>=0?'up':'dn')+'">'+fmt(r[1],r[0]==='BTC'?0:2)+'</div><div class="chg '+(r[2]>=0?'up':'dn')+'" style="font-family:var(--mono);font-size:11px">'+(r[2]>=0?'+':'')+fmt(r[2],2)+'%</div><div class="corr"><div class="bar"><i style="width:'+Math.abs(c)*100+'%;background:'+col+'"></i></div><small>'+lbl+(c>=0?'+':'')+c.toFixed(2)+' to NQ</small></div></div>'}).join('');
@@ -1785,6 +1848,7 @@ syncInputs();syncScen();update(true);renderCopLog();copilotPill();
 </html>
 """
 
+
 def _pump(payload):
     js = json.dumps(payload)
     components.html(
@@ -1794,10 +1858,20 @@ def _pump(payload):
         height=0,
     )
 
+
 def _pump_full():
-    p = dict(build_payload(contract, int(poll)))
-    p["calai"] = calendar_ai(p.get("cal") or {}, p)
+    # v3.6.1: a bad poll can NEVER kill the app — it degrades to labelled SIM fallback
+    try:
+        p = dict(build_payload(contract, int(poll)))
+    except Exception as e:
+        p = {"ts": time.time(), "contract": contract, "poll": int(poll),
+             "ok": False, "errs": ["payload: " + str(e)[:80]]}
+    try:
+        p["calai"] = calendar_ai(p.get("cal") or {}, p)
+    except Exception:
+        p["calai"] = None
     _pump(p)
+
 
 if hasattr(st, "fragment"):
     @st.fragment(run_every=int(poll))
@@ -1808,6 +1882,7 @@ else:
     _pump_full()
 
 components.html(HTML, height=2100, scrolling=True)
+
 
 def _bare_fallback() -> None:
     try:
@@ -1825,6 +1900,7 @@ def _bare_fallback() -> None:
     except Exception:
         pass
     print("NQ COMMAND dashboard written to:", out)
+
 
 if __name__ == "__main__":
     _bare_fallback()
